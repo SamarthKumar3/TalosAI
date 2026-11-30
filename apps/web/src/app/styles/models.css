@@ -16,7 +16,7 @@
 .chat-model-trigger > svg { width: 16px; height: 16px; transition: transform var(--duration-fast) var(--ease-standard); }
 .chat-model-trigger[aria-expanded="true"] { color: var(--color-accent-strong); background: var(--color-accent-soft); border-color: var(--color-accent); }
 .chat-model-trigger[aria-expanded="true"] > svg { transform: rotate(180deg); }
-.chat-model-menu { position: absolute; z-index: 24; bottom: calc(100% + 10px); left: 0; display: grid; width: max(220px, 100%); max-width: min(340px, 82vw); max-height: 280px; gap: 4px; padding: 6px; overflow-y: auto; color: var(--color-ink); background: var(--color-surface-strong); border: 1px solid var(--color-line-strong); border-radius: var(--radius-medium); backdrop-filter: blur(var(--glass-blur)); }
+.chat-model-menu { position: absolute; z-index: 24; bottom: calc(100% + 10px); left: 0; display: grid; width: max(220px, 100%); max-width: min(340px, 82vw); max-height: 280px; gap: 4px; padding: 6px; overflow-y: auto; color: var(--color-ink); background: var(--color-surface-strong); border: 1px solid var(--color-line-strong); border-radius: var(--radius-medium);  }
 .chat-model-menu button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 52px; padding: 8px 10px; color: inherit; text-align: left; background: transparent; border: 1px solid transparent; border-radius: var(--radius-small); }
 .chat-model-menu button:hover, .chat-model-menu button:focus-visible, .chat-model-menu button[aria-selected="true"] { background: var(--color-accent-soft); border-color: var(--color-accent-glow); }
 .chat-model-menu button > span { display: grid; min-width: 0; }

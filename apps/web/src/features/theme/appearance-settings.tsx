@@ -8,7 +8,7 @@ export function AppearanceSettings({ theme, skin, onThemeChange, onSkinChange, h
 }>) {
   return (
     <section className="settings-view appearance-view" hidden={hidden}>
-      <h3>Make Talos feel like yours</h3>
+      <h3>Color mode</h3>
       <div className="theme-switcher" role="group" aria-label="Color mode">
         {(["light", "dark"] as const).map((mode) => <button key={mode} type="button" aria-pressed={theme === mode} onClick={() => onThemeChange(mode)}><span>{mode === "light" ? "Light" : "Dark"}</span>{theme === mode && <span className="skin-selected"><CheckIcon /><span className="sr-only">Selected</span></span>}</button>)}
       </div>

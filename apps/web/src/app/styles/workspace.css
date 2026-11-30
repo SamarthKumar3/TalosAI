@@ -231,7 +231,7 @@
   padding: 0 28px;
   background: color-mix(in srgb, var(--canvas) 88%, transparent);
   border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(14px);
+
 }
 
 .topbar-title {

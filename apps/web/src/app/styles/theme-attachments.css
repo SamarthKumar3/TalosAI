@@ -1,7 +1,7 @@
 /* Attachment, settings, and theme-aware component refinements. */
 [hidden] { display: none !important; }
 
-/* Interactive controls use glass tint and borders without glow or drop shadows. */
+/* Shared controls, dialogs and attachments. */
 button,
 input,
 textarea,
@@ -69,7 +69,7 @@ textarea:focus,
 
 .appearance-view { margin-top: 32px; }
 .theme-switcher { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.theme-switcher button { display: grid; gap: 4px; min-height: 88px; padding: 18px; color: var(--color-ink); text-align: left; background: var(--color-surface-strong); border: 1px solid var(--color-line); border-radius: var(--radius-large); }
+.theme-switcher button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; min-height: 52px; padding: 18px; color: var(--color-ink); text-align: left; background: var(--color-surface-strong); border: 1px solid var(--color-line); border-radius: var(--radius-large); }
 .theme-switcher button[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); }
 .theme-switcher span { font-weight: 750; }
 .theme-switcher small { color: var(--color-ink-soft); }
@@ -86,12 +86,14 @@ textarea:focus,
 .composer-input-row { min-width: 0; }
 .composer textarea { width: 100%; min-height: 58px; padding: 12px 10px 8px; resize: none; }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.composer-send-group { display: flex; align-items: center; gap: 9px; }
-.context-window-indicator { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; background: conic-gradient(var(--color-accent) var(--context-percent), var(--color-surface-muted) 0); border: 1px solid var(--color-line); }
-.context-window-indicator i { width: 25px; height: 25px; border-radius: 50%; background: var(--color-surface); }
+.composer-send-group { display: flex; align-items: center; gap: 9px; margin-left: auto; }
+.context-window-indicator { display: grid; place-items: center; width: 30px; height: 30px; flex: none; }
+.context-window-indicator svg { width: 30px; height: 30px; transform: rotate(-90deg); }
+.context-window-indicator circle { stroke: var(--color-line); stroke-width: 3; }
+.context-window-indicator .context-window-used { stroke: var(--color-accent); }
 .context-window-button { display: grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 50%; }
 .context-window-button:hover { background: var(--color-surface-muted); border-color: var(--color-line); }
-.context-window-dialog { width: min(520px, calc(100% - 32px)); max-height: calc(100dvh - 32px); margin: auto; padding: 24px; overflow: auto; color: var(--color-ink); background: var(--color-surface-strong); border: 1px solid var(--color-line-strong); border-radius: var(--radius-xl); backdrop-filter: blur(var(--glass-blur-strong)); }
+.context-window-dialog { width: min(520px, calc(100% - 32px)); max-height: calc(100dvh - 32px); margin: auto; padding: 24px; overflow: auto; color: var(--color-ink); background: var(--color-surface-strong); border: 1px solid var(--color-line-strong); border-radius: var(--radius-xl);  }
 .context-window-dialog::backdrop { background: var(--color-scrim); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .context-window-dialog { background: var(--color-surface-solid); } }
 .context-window-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -123,14 +125,14 @@ textarea:focus,
 .composer-tools { display: flex; align-items: center; gap: 8px; }
 .attachment-button,
 .voice-button,
-.send-button { background: var(--color-surface-muted); border: 1px solid var(--color-line); backdrop-filter: blur(var(--glass-blur)); }
-.send-button { color: var(--color-on-accent); background: var(--gradient-accent); border-color: transparent; }
+.send-button { background: var(--color-surface-muted); border: 1px solid var(--color-line);  }
+.send-button { color: var(--color-on-accent); background: var(--color-accent); border-color: transparent; }
 .attachment-button:hover:not(:disabled),
 .voice-button:hover:not(:disabled),
 .voice-button.is-listening { color: var(--color-accent-strong); background: var(--color-accent-soft); border-color: var(--color-accent); transform: none; }
 
 .attachment-chip-wrap { position: relative; width: min(310px, 100%); margin: 0 0 2px; }
-.attachment-chip { display: grid; grid-template-columns: 42px minmax(0, 1fr); align-items: center; width: 100%; min-height: 58px; gap: 10px; padding: 7px 38px 7px 8px; color: var(--color-ink); text-align: left; background: var(--color-surface-muted); border: 1px solid var(--color-line); border-radius: var(--radius-medium); backdrop-filter: blur(var(--glass-blur)); }
+.attachment-chip { display: grid; grid-template-columns: 42px minmax(0, 1fr); align-items: center; width: 100%; min-height: 58px; gap: 10px; padding: 7px 38px 7px 8px; color: var(--color-ink); text-align: left; background: var(--color-surface-muted); border: 1px solid var(--color-line); border-radius: var(--radius-medium);  }
 .attachment-chip:hover { background: var(--color-surface-strong); border-color: var(--color-line-strong); }
 .attachment-chip > span:last-child { min-width: 0; }
 .attachment-chip strong,
@@ -159,7 +161,7 @@ textarea:focus,
   background: var(--color-surface-muted);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-medium);
-  backdrop-filter: blur(var(--glass-blur));
+
 }
 .message-attachment:hover { background: var(--color-surface-strong); border-color: var(--color-line-strong); }
 .message-attachment > span:last-child { min-width: 0; }
@@ -200,9 +202,9 @@ textarea:focus,
 .source-reference strong { font-size: .76rem; }
 .source-reference small { margin-top: 2px; color: var(--color-ink-faint); font-size: .68rem; }
 
-.attachment-modal { width: min(960px, calc(100% - 40px)); height: min(760px, calc(100dvh - 40px)); margin: auto; padding: 0; overflow: hidden; color: inherit; background: var(--color-surface-strong); border: 1px solid var(--color-line); border-radius: var(--radius-xl); backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate-strong)); }
+.attachment-modal { width: min(960px, calc(100% - 40px)); height: min(760px, calc(100dvh - 40px)); margin: auto; padding: 0; overflow: hidden; color: inherit; background: var(--color-surface-strong); border: 1px solid var(--color-line); border-radius: var(--radius-xl);  }
 .attachment-modal[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.attachment-modal::backdrop { background: var(--color-scrim); backdrop-filter: blur(8px); }
+.attachment-modal::backdrop { background: var(--color-scrim);  }
 .attachment-modal > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 22px; border-bottom: 1px solid var(--color-line); }
 .attachment-modal header p,
 .attachment-modal header h2,
@@ -245,7 +247,7 @@ textarea:focus,
   background: var(--color-surface-muted);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-large);
-  backdrop-filter: blur(var(--glass-blur));
+
 }
 
 .observability-alerts {
@@ -394,3 +396,8 @@ textarea:focus,
     text-align: left;
   }
 }
+
+.settings-heading { display: flex; justify-content: flex-end; }
+.settings-heading .icon-button { width: 44px; height: 44px; }
+.settings-panel { margin: 0; height: 100dvh; max-width: calc(100vw - var(--sidebar-width)); border: 0; border-radius: 0; }
+@media (max-width: 860px) { .settings-panel { max-width: 100vw; } }

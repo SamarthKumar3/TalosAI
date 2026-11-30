@@ -1,4 +1,4 @@
-/* Agent workspace: liquid-glass settings shell, motion, and local monitoring. */
+/* Settings layout and local monitoring. */
 :root {
   --color-glass-edge: rgb(255 255 255 / 56%);
   --color-glass-sheen: rgb(255 255 255 / 30%);
@@ -10,9 +10,9 @@
   --settings-gutter: 10px;
   --settings-content-width: 1180px;
   --chart-height: 190px;
-  --glass-blur-strong: 30px;
-  --glass-saturate-strong: 165%;
-  --shadow-glass: 0 24px 70px rgb(15 25 20 / 15%), inset 0 1px 0 var(--color-glass-edge);
+  --glass-blur-strong: 0px;
+  --glass-saturate-strong: 100%;
+  --shadow-glass: none;
 }
 
 
@@ -22,17 +22,7 @@
   overflow: hidden;
 }
 
-.sidebar::before,
-.settings-panel::before,
-.monitoring-card::before,
-.metric-card::before {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: linear-gradient(145deg, var(--color-glass-sheen), transparent 34%);
-  pointer-events: none;
-  content: "";
-}
+
 
 .settings-sidebar-body {
   display: flex;
@@ -72,16 +62,16 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  gap: 8px;
+  gap: 4px;
 }
 
 .settings-nav-item {
   position: relative;
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr);
+  grid-template-columns: 20px minmax(0, 1fr);
   gap: 10px;
   align-items: center;
-  min-height: 56px;
+  min-height: 44px;
   padding: 10px;
   overflow: hidden;
   color: var(--color-ink-soft);
@@ -92,16 +82,7 @@
   transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), transform var(--duration-fast) var(--ease-standard);
 }
 
-.settings-nav-item > svg {
-  width: 19px;
-  height: 19px;
-  padding: 9px;
-  overflow: visible;
-  box-sizing: content-box;
-  background: var(--color-surface-muted);
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-small);
-}
+.settings-nav-item > svg { width: 20px; height: 20px; padding: 0; background: transparent; border: 0; border-radius: 0; }
 
 .settings-nav-item span {
   display: grid;
@@ -118,7 +99,6 @@
   background: var(--color-surface-strong);
   border-color: var(--color-line);
   box-shadow: var(--shadow-small), var(--shadow-inset);
-  transform: translateX(2px);
 }
 
 .settings-nav-item[aria-current="page"] {
@@ -134,7 +114,7 @@
   bottom: 12px;
   left: 0;
   width: 3px;
-  background: var(--gradient-accent);
+  background: var(--color-accent);
   border-radius: var(--radius-pill);
   content: "";
 }
@@ -165,8 +145,8 @@
   pointer-events: none;
   transform: translateY(10px) scale(0.995);
   transition: opacity var(--duration-medium) var(--ease-standard), visibility var(--duration-medium) var(--ease-standard), transform var(--duration-medium) var(--ease-spring);
-  backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate-strong));
-  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate-strong));
+
+
 }
 
 .settings-panel.is-open {
@@ -280,8 +260,8 @@
   border: 1px solid var(--color-line);
   border-radius: var(--radius-large);
   box-shadow: var(--shadow-small), var(--shadow-inset);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+
+
 }
 
 .metric-card {
@@ -366,7 +346,7 @@
   border: 1px solid var(--color-line);
   border-radius: var(--radius-large) var(--radius-large) var(--radius-large) var(--radius-small);
   box-shadow: var(--shadow-small), var(--shadow-inset);
-  backdrop-filter: blur(var(--glass-blur));
+
 }
 
 .message-assistant.is-streaming .message-content::before {
@@ -393,10 +373,7 @@
   scrollbar-color: var(--color-line-strong) transparent;
 }
 
-@keyframes talos-settings-enter {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
+
 
 
 

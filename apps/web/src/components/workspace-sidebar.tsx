@@ -73,7 +73,7 @@ export function WorkspaceSidebar({
       </div>
     );
   } else if (conversations.length === 0) {
-    historyContent = <p className="sidebar-empty">Your conversations will appear here.</p>;
+    historyContent = <p className="sidebar-empty">No conversations yet.</p>;
   } else {
     historyContent = conversations.map((conversation) => (
       <button
@@ -107,10 +107,11 @@ export function WorkspaceSidebar({
           <div className="brand-mark" aria-hidden="true">T</div>
           <div>
             <p className="brand-name">TalosAI</p>
-            {!settingsOpen && <p className="brand-caption">Local workspace</p>}
+
           </div>
           <button
             aria-label="Close conversation navigation"
+            title="Close navigation"
             className="icon-button sidebar-close"
             onClick={() => onNavigationClose()}
             type="button"

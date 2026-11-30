@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 
 import "./globals.css";
-import "./visual-system.css";
 
 export const metadata: Metadata = {
   title: "TalosAI Workspace",
@@ -13,8 +12,8 @@ export const viewport: Viewport = {
   initialScale: 1,
   colorScheme: "light dark",
   themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#151c19" },
-    { media: "(prefers-color-scheme: light)", color: "#f4f5ef" },
+    { media: "(prefers-color-scheme: dark)", color: "#171b1e" },
+    { media: "(prefers-color-scheme: light)", color: "#f8f9fa" },
   ],
 };
 

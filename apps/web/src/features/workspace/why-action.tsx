@@ -137,7 +137,7 @@ export function WhyMenu({ action, disabled, onRepositoryIntel }: Readonly<{ acti
   return <div className="why-menu" ref={menu} onKeyDown={(event) => {
     if (event.key === "Escape") { setOpen(false); button.current?.focus(); }
   }}>
-    <button aria-label="Composer actions" aria-expanded={open} aria-controls="composer-actions" className="attachment-button" disabled={disabled || action.active || action.busy} onClick={() => setOpen(!open)} ref={button} type="button"><PlusIcon /></button>
+    <button aria-label="Composer actions" title="Add an action" aria-expanded={open} aria-controls="composer-actions" className="attachment-button" disabled={disabled || action.active || action.busy} onClick={() => setOpen(!open)} ref={button} type="button"><PlusIcon /></button>
     {open && <div className="why-popover" id="composer-actions" role="group" aria-label="Actions">
       <strong>Actions</strong>
       <button disabled={!action.eligible} ref={option} type="button" onClick={() => { setOpen(false); void action.activate(); }}>
@@ -166,7 +166,7 @@ export function WhyChip({ action }: Readonly<{ action: WhyAction }>) {
     </select>
     {history && history.start > 0 && <button aria-label="Newer responses" disabled={action.busy} onClick={() => void action.page(Math.max(0, history.start - 20))} type="button">Newer</button>}
     {history?.has_more && <button aria-label="Older responses" disabled={action.busy} onClick={() => void action.page(history.start + 20)} type="button">Older</button>}
-    <button aria-label="Remove Why action" disabled={action.busy} onClick={action.remove} type="button"><CloseIcon /></button>
+    <button aria-label="Remove Why action" title="Remove Why" disabled={action.busy} onClick={action.remove} type="button"><CloseIcon /></button>
     <span className="sr-only" id="why-description">Why - Ask Talos to explain and debug the previous message. Your draft and attachments are preserved. Normal input is disabled.</span>
   </div>;
 }

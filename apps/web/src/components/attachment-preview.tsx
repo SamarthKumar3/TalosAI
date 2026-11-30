@@ -53,7 +53,7 @@ export function AttachmentChip({ attachment, onOpen, onRemove }: Readonly<{
         <FileTypeIcon extension={attachment.extension} />
         <span><strong>{truncateAttachmentName(attachment.name)}</strong><small>{attachment.sizeBytes === null ? "Indexed document" : `${(attachment.sizeBytes / 1024).toFixed(1)} KB`}</small></span>
       </button>
-      <button aria-label={`Remove ${attachment.name}`} className="attachment-remove" onClick={onRemove} type="button"><CloseIcon /></button>
+      <button aria-label={`Remove ${attachment.name}`} title="Remove attachment" className="attachment-remove" onClick={onRemove} type="button"><CloseIcon /></button>
     </div>
   );
 }
@@ -138,7 +138,6 @@ export function AttachmentPreview({ attachment, onClose }: Readonly<{
         event.preventDefault();
         onClose();
       }}
-      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
       ref={dialogRef}
     >
         <header>
@@ -147,7 +146,7 @@ export function AttachmentPreview({ attachment, onClose }: Readonly<{
             <h2 id="attachment-preview-title">{attachment.name}</h2>
             <span>{fileTypeLabel(attachment.extension)}{attachment.sizeBytes === null ? "" : ` · ${(attachment.sizeBytes / 1024).toFixed(1)} KB`}</span>
           </div>
-          <button aria-label="Close attachment preview" className="icon-button" onClick={onClose} ref={closeRef} type="button"><CloseIcon /></button>
+          <button aria-label="Close attachment preview" title="Close preview" className="icon-button" onClick={onClose} ref={closeRef} type="button"><CloseIcon /></button>
         </header>
         <div className="attachment-preview-body">
           {attachment.previewUrl ? (

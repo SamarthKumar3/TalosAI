@@ -104,7 +104,7 @@ export function RepositoryIntelChip({ action }: Readonly<{ action: RepositoryInt
     <div className="repository-intel-chip">
       <SparklesIcon /><strong>Repository Intel</strong>
       {action.selected && <span className="repository-selected" title={action.selected.name}>{action.selected.name}</span>}
-      <button aria-label="Remove Repository Intel" disabled={action.busy} onClick={() => void action.remove()} type="button"><CloseIcon /></button>
+      <button aria-label="Remove Repository Intel" title="Remove Repository Intel" disabled={action.busy} onClick={() => void action.remove()} type="button"><CloseIcon /></button>
     </div>
     <details className="repository-auth">
       <summary>Private repository?</summary>

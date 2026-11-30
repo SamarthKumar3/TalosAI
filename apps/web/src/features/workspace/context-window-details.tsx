@@ -1,6 +1,6 @@
 "use client";
 
-import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { CloseIcon } from "@/components/icons";
 import type { ContextEstimate } from "@/lib/contracts";
@@ -48,7 +48,7 @@ export function ContextWindowDetails({ estimate }: { estimate: ContextEstimate }
         closeRef.current?.focus();
       }}
     >
-      <span aria-hidden="true" className="context-window-indicator" style={{ "--context-percent": `${Math.min(100, percent)}%` } as CSSProperties}><i /></span>
+      <span aria-hidden="true" className="context-window-indicator"><svg viewBox="0 0 36 36" fill="none"><circle cx="18" cy="18" r="15" /><circle className="context-window-used" cx="18" cy="18" r="15" pathLength="100" strokeDasharray={`${Math.min(100, percent)} 100`} /></svg></span>
     </button>
     <dialog
       aria-labelledby={`${id}-title`}
@@ -66,11 +66,6 @@ export function ContextWindowDetails({ estimate }: { estimate: ContextEstimate }
           dialogRef.current?.close();
         }
       }}
-      onClick={(event) => {
-        if (event.target !== event.currentTarget) return;
-        const bounds = event.currentTarget.getBoundingClientRect();
-        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) event.currentTarget.close();
-      }}
     >
       <header>
         <div className="context-window-heading">
@@ -79,7 +74,7 @@ export function ContextWindowDetails({ estimate }: { estimate: ContextEstimate }
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7" r=".8" fill="currentColor" stroke="none" /></svg>
           </button>
         </div>
-        <button aria-label="Close context window details" className="icon-button" onClick={() => dialogRef.current?.close()} ref={closeRef} type="button"><CloseIcon /></button>
+        <button aria-label="Close context window details" title="Close details" className="icon-button" onClick={() => dialogRef.current?.close()} ref={closeRef} type="button"><CloseIcon /></button>
       </header>
       <div className="context-estimate-info" id={`${id}-info`} hidden={!infoOpen}>
         <p>Includes system instructions, enabled skills, tool definitions, your draft, and conversation history when memory is enabled. The usable input limit accounts for output reservations, safety margins, and per-run limits.</p>

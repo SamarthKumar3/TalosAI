@@ -17,7 +17,7 @@ export function ThemeToggle({
       aria-label={`Switch to ${nextTheme} theme`}
       className="icon-button theme-toggle"
       onClick={onToggle}
-      title={`Current theme: ${theme}`}
+      title={`Switch to ${nextTheme} theme`}
       type="button"
     >
       {theme === "light" ? <SunIcon /> : <MoonIcon />}

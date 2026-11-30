@@ -1,343 +1,29 @@
 "use client";
 
-import {
-  type ChangeEvent,
-  KeyboardEvent,
-  type RefObject,
-  type ReactNode,
-  type SyntheticEvent,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-
-import type {
-  AgentSummary,
-  Conversation,
-  ContextEstimate,
-  EvaluationConfiguration,
-  EvaluationDataset,
-  EvaluationRun,
-  GuardrailSettings,
-  KnowledgeJobCreated,
-  KnowledgeJobStatus,
-  KnowledgePreview,
-  Message,
-  RuntimeEvent,
-  RuntimeFeatureSettings,
-} from "@/lib/contracts";
-import { parseSseFrames, runtimeEventFromFrame } from "@/lib/sse";
+import { type ChangeEvent, type KeyboardEvent, type SyntheticEvent, useCallback, useEffect, useRef, useState } from "react";
+import type { AgentSummary, Conversation, ContextEstimate, EvaluationConfiguration, EvaluationDataset, EvaluationRun, GuardrailSettings, KnowledgeJobCreated, KnowledgeJobStatus, KnowledgePreview, RuntimeEvent, RuntimeFeatureSettings } from "@/lib/contracts";
 import { appendTranscript } from "@/lib/speech-input";
 import { apiJson } from "@/lib/talos-client/api-json";
-import { FeatureSettingsPanel, GuardrailAdder } from "@/features/settings/settings-controls";
-import { useWhyAction, WhyChip, WhyMenu, WhyReportCard, type WhyAction, type WhyReport } from "@/features/workspace/why-action";
-import { AssistantMessage } from "@/features/workspace/assistant-message";
-import { RepositoryIntelChip, useRepositoryIntel, type RepositoryIntelAction } from "@/features/workspace/repository-intel";
-import { ContextWindowDetails } from "@/features/workspace/context-window-details";
-import { conversationTitle, knowledgeContent, wait } from "@/features/workspace/workspace-utils";
-import { ThemeToggle } from "@/features/theme/theme-toggle";
+import { GuardrailAdder } from "@/features/settings/settings-controls";
+import { RuntimeFeaturePanels, RuntimeSettings } from "@/features/settings/runtime-settings";
+import { useWhyAction } from "@/features/workspace/why-action";
+import { useRepositoryIntel } from "@/features/workspace/repository-intel";
+import { knowledgeContent, wait } from "@/features/workspace/workspace-utils";
+import { ConversationContent, Composer, WorkspaceTopbar, type DraftMessage } from "@/features/workspace/workspace-view";
+import { consumeChatStream, evaluationGateStatus, optimisticMessages, ragUploadLimits } from "@/features/workspace/workspace-run";
 import { useTheme } from "@/features/theme/use-theme";
 import { ExtensionSettings } from "@/features/extensions/extension-settings";
-import { ChatModelPicker, ModelSettings, validateModelCatalog, type ModelCatalog } from "@/features/settings/model-settings";
+import { validateModelCatalog, type ModelCatalog } from "@/features/settings/model-settings";
 import { AppearanceSettings } from "@/features/theme/appearance-settings";
 import { DebugSettings } from "@/features/settings/debug-settings";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import { MonitoringDashboard } from "@/features/monitoring/monitoring-dashboard";
 import { TraceInspector } from "@/features/monitoring/trace-inspector";
 import { EvaluationHistory } from "@/features/evaluations/evaluation-history";
-
-import {
-  CloseIcon,
-  MenuIcon,
-  MicrophoneIcon,
-  PaperclipIcon,
-  PlusIcon,
-  RedoIcon,
-  SendIcon,
-  SettingsIcon,
-  StopIcon,
-} from "./icons";
-import { AttachmentChip, AttachmentPreview, MessageAttachmentCard, type PreviewAttachment, type SelectedAttachment } from "./attachment-preview";
-import { ResponseLoading } from "./response-loading";
+import { CloseIcon, PlusIcon } from "./icons";
+import { AttachmentPreview, type PreviewAttachment, type SelectedAttachment } from "./attachment-preview";
 import { useSpeechInput } from "./use-speech-input";
 import { WorkspaceSidebar, type SettingsSection } from "./workspace-sidebar";
-
-type DraftMessage = Message & { failed?: boolean; pending?: boolean };
-
-function ragUploadLimits(config: Record<string, unknown>) {
-  const rag = config.rag as { allowed_extensions?: unknown; max_source_bytes?: unknown } | undefined;
-  return {
-    allowedExtensions: Array.isArray(rag?.allowed_extensions)
-      ? rag.allowed_extensions.filter((value): value is string => typeof value === "string")
-      : [],
-    maxSourceBytes: Number(rag?.max_source_bytes ?? 0),
-  };
-}
-
-type StreamResult = {
-  completed: boolean;
-  failure: string | null;
-};
-
-function streamEventFailure(event: RuntimeEvent, current: string | null): string | null {
-  if (event.type === "run.cancelled") return "Generation stopped.";
-  if (event.type !== "run.failed") return current;
-  return typeof event.payload.message === "string"
-    ? event.payload.message
-    : "The Talos run failed. Try again.";
-}
-
-async function consumeChatStream(
-  response: Response,
-  onRuntimeEvent: (event: RuntimeEvent) => void,
-): Promise<StreamResult> {
-  if (!response.ok || !response.body) {
-    throw new Error(`Talos streaming failed with HTTP ${response.status}`);
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let completed = false;
-  let failure: string | null = null;
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const parsed = parseSseFrames(buffer);
-    buffer = parsed.remainder;
-    for (const frame of parsed.frames) {
-      const runtimeEvent = runtimeEventFromFrame(frame);
-      completed ||= runtimeEvent.type === "response.completed";
-      failure = streamEventFailure(runtimeEvent, failure);
-      onRuntimeEvent(runtimeEvent);
-    }
-    if (done) return { completed, failure };
-  }
-}
-
-type ConversationContentProps = Readonly<{
-  whyReports: WhyReport[];
-  active: Conversation | null;
-  agent: AgentSummary | null;
-  endRef: RefObject<HTMLDivElement | null>;
-  loading: boolean;
-  messages: DraftMessage[];
-  onAttachmentOpen: (sourceId: string) => void;
-  onSuggestion: (suggestion: string) => void;
-  streaming: boolean;
-  usage: { input: number; output: number } | null;
-}>;
-
-function messageContent(message: DraftMessage): ReactNode {
-  if (!message.content) return message.pending ? <ResponseLoading /> : null;
-  return message.role === "assistant"
-    ? <AssistantMessage content={message.content} tools={message.tool_usages} />
-    : message.content;
-}
-
-function ContextCompactionNotice({ message }: Readonly<{ message: DraftMessage }>) {
-  const content = <><RedoIcon /><em>{message.pending ? "Compacting context window..." : "Context automatically compacted"}</em></>;
-  return message.pending
-    ? <output className="context-compaction-notice">{content}</output>
-    : <p className="context-compaction-notice">{content}</p>;
-}
-
-function ConversationContent({ whyReports, active, agent, endRef, loading, messages, onAttachmentOpen, onSuggestion, streaming, usage }: ConversationContentProps) {
-  const timeline: { time: string; message?: DraftMessage; report?: WhyReport }[] = [
-    ...messages.filter((message) => message.role !== "system").map((message) => ({
-      message, time: message.created_at,
-    })),
-    ...whyReports.map((report) => ({
-      report, time: report.submitted_at ?? report.target.created_at,
-    })),
-  ];
-  timeline.sort((a, b) => a.time.localeCompare(b.time));
-  if (loading) {
-    return <div className="empty-state"><div className="empty-mark loading-mark" aria-hidden="true">T</div><h1>Connecting to Talos</h1><p>Loading your local workspace and conversation history.</p></div>;
-  }
-  if (messages.length === 0) {
-    const suggestions = ["Explain this project architecture", "Help me plan a safe refactor", "Review an API design"];
-    return <div className="empty-state"><div className="empty-mark" aria-hidden="true">T</div><p className="eyebrow">Developer-first intelligence</p><h1>What are we building?</h1><p>Ask about code, architecture, debugging, or the next decision. Your conversation stays pinned to its configuration snapshot.</p><div className="suggestions" aria-label="Suggested prompts">{suggestions.map((suggestion) => <button key={suggestion} onClick={() => onSuggestion(suggestion)} type="button">{suggestion}</button>)}</div></div>;
-  }
-  return (
-    <div className="message-list">
-      <div className="snapshot-notice">Conversation pinned to configuration v{active?.configuration_version ?? 1}. Future settings changes apply to new conversations.</div>
-      {timeline.map(({ message, report }, index) => report ? (
-        <WhyReportCard key={`why-${report.target.message_id}-${report.submitted_at ?? index}`} report={report} />
-      ) : message && (
-        message.role === "notice" ? (
-          <ContextCompactionNotice key={message.id} message={message} />
-        ) : (
-        <article className={`message message-${message.role} ${message.pending ? "is-streaming" : ""} ${message.failed ? "is-failed" : ""}`} key={message.id} id={`message-${message.id}`} tabIndex={-1}>
-          <div className="message-author">{message.role === "assistant" ? agent?.name ?? "Talos" : "You"}</div>
-          {message.role === "user" && (message.attachments ?? []).map((item) => <MessageAttachmentCard attachment={item} key={item.source_id} onOpen={() => onAttachmentOpen(item.source_id)} />)}
-          <div className="message-content">{messageContent(message)}</div>
-          {message.failed && <p className="message-failure">Not sent. Your text is restored in the composer so you can retry.</p>}
-        </article>
-        )
-      ))}
-      {usage && !streaming && <p className="usage-line">Last response: {usage.input.toLocaleString()} input / {usage.output.toLocaleString()} output tokens</p>}
-      <div ref={endRef} />
-    </div>
-  );
-}
-
-function voiceStatus(speech: ReturnType<typeof useSpeechInput>): string {
-  if (speech.error) return speech.error;
-  if (speech.listening) return "Listening. Select the microphone again to stop.";
-  return speech.supported
-    ? "Browser voice recognition may use its provider's service; Talos does not store audio."
-    : "Voice input is unavailable in this browser; typing still works.";
-}
-
-type ComposerProps = Readonly<{
-  repositoryIntel: RepositoryIntelAction;
-  why: WhyAction;
-  contextEstimate: ContextEstimate | null;
-  allowedExtensions: string[];
-  attachment: SelectedAttachment | null;
-  cancelling: boolean;
-  error: string | null;
-  fileRef: RefObject<HTMLInputElement | null>;
-  onAttachmentOpen: () => void;
-  onAttachmentRemove: () => void;
-  onCancel: () => void;
-  onDismissError: () => void;
-  onDocumentSelect: (event: ChangeEvent<HTMLInputElement>) => void;
-  onPromptChange: (value: string) => void;
-  onPromptKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
-  onSubmit: (event: SyntheticEvent<HTMLFormElement, SubmitEvent>) => void;
-  prompt: string;
-  promptRef: RefObject<HTMLTextAreaElement | null>;
-  runId: string | null;
-  speech: ReturnType<typeof useSpeechInput>;
-  models: ModelCatalog | null;
-  selectedModel: string;
-  modelChanging: boolean;
-  onModelChange: (id: string) => void;
-  streaming: boolean;
-  uploading: boolean;
-  uploadStatus: string | null;
-}>;
-
-function Composer({
-  allowedExtensions, attachment, cancelling, contextEstimate, error, fileRef, onAttachmentOpen,
-  onAttachmentRemove, onCancel, onDismissError, onDocumentSelect, onPromptChange,
-  onPromptKeyDown, onSubmit, prompt, promptRef, runId, speech, streaming, uploading,
-  uploadStatus, why, models, selectedModel, modelChanging, onModelChange, repositoryIntel,
-}: ComposerProps) {
-  const unavailable = streaming || uploading || why.busy || modelChanging;
-  const inputDisabled = unavailable || why.active;
-  const attachmentsDisabled = inputDisabled || allowedExtensions.length === 0;
-  const attachmentTitle = allowedExtensions.length
-    ? `Attach for RAG: ${allowedExtensions.join(", ")}`
-    : "RAG upload configuration is unavailable";
-  return (
-    <div className="composer-wrap">
-      {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={onDismissError} type="button">Dismiss</button></div>}
-      {why.error && <p role="alert" className="error-banner">{why.error}</p>}
-      {why.busy && <p role="status">Loading execution evidence...</p>}
-      <form className="composer" onSubmit={onSubmit} onDrop={(event) => { if (inputDisabled) event.preventDefault(); }} onDragOver={(event) => { if (inputDisabled) event.preventDefault(); }}>
-        <label className="sr-only" htmlFor="talos-prompt">Message Talos</label>
-        <input accept={allowedExtensions.join(",")} className="sr-only" disabled={attachmentsDisabled} onChange={onDocumentSelect} ref={fileRef} tabIndex={-1} type="file" />
-        {why.active && <WhyChip action={why} />}
-        {!why.active && repositoryIntel.active && <RepositoryIntelChip action={repositoryIntel} />}
-        {!why.active && attachment && <AttachmentChip attachment={attachment} onOpen={onAttachmentOpen} onRemove={onAttachmentRemove} />}
-        <div className="composer-input-row"><textarea disabled={inputDisabled} onPaste={(event) => { if (inputDisabled) event.preventDefault(); }} id="talos-prompt" onChange={(event) => onPromptChange(event.target.value)} onKeyDown={onPromptKeyDown} placeholder={repositoryIntel.active ? (repositoryIntel.selected ? "Ask about this repository…" : "Add a repository link to analyse") : "Message Talos..."} ref={promptRef} rows={1} value={why.active ? "" : prompt} /></div>
-        <div className="composer-toolbar">
-          <div className="composer-tools">
-            <WhyMenu action={why} disabled={unavailable} onRepositoryIntel={() => { why.remove(); repositoryIntel.activate(); }} />
-            <button aria-label="Attach a document for RAG" className="attachment-button" disabled={attachmentsDisabled} onClick={() => fileRef.current?.click()} title={attachmentTitle} type="button"><PaperclipIcon /></button>
-            <button aria-label={speech.listening ? "Stop voice input" : "Start voice input"} aria-pressed={speech.listening} className={`voice-button ${speech.listening ? "is-listening" : ""}`} disabled={!speech.supported || inputDisabled} onClick={speech.toggle} title={speech.supported ? "Browser speech recognition may send audio to your browser provider" : "Voice input is unavailable in this browser"} type="button"><MicrophoneIcon /></button>
-            <ChatModelPicker catalog={models} disabled={inputDisabled || !models || !!attachment} onChange={onModelChange} value={selectedModel} />
-          </div>
-          <div className="composer-send-group">
-          {contextEstimate && <ContextWindowDetails estimate={contextEstimate} />}
-          {streaming
-            ? <button aria-label="Stop generation" className="send-button stop-button" disabled={!runId || cancelling} onClick={onCancel} type="button"><StopIcon /></button>
-            : <button aria-label="Send message" className="send-button" disabled={modelChanging || (why.active ? why.busy || !why.target : !prompt.trim() || uploading || why.busy)} type="submit"><SendIcon /></button>}
-          </div>
-        </div>
-      </form>
-      <p aria-live="polite" className="voice-status">{voiceStatus(speech)}</p>
-      <p aria-live="polite" className="upload-status">{uploadStatus}</p>
-    </div>
-  );
-}
-
-type WorkspaceTopbarProps = Readonly<{
-  active: Conversation | null;
-  agent: AgentSummary | null;
-  onNavigationOpen: () => void;
-  onSettingsOpen: () => void;
-  onThemeToggle: () => void;
-  theme: ReturnType<typeof useTheme>["theme"];
-}>;
-
-function WorkspaceTopbar({ active, agent, onNavigationOpen, onSettingsOpen, onThemeToggle, theme }: WorkspaceTopbarProps) {
-  return (
-    <header className="topbar">
-      <button aria-label="Open conversation navigation" className="icon-button mobile-menu" onClick={onNavigationOpen} type="button"><MenuIcon /></button>
-      <div className="topbar-title">
-        <strong>{active ? conversationTitle(active) : "New conversation"}</strong>
-        <span><i aria-hidden="true" className="status-dot" />{active?.model_id ? `${active.provider} / ${active.model_id}` : agent ? `${agent.provider} / ${agent.model}` : "Connecting to runtime"}</span>
-      </div>
-      {active && <span className="snapshot-badge" title="This conversation keeps its original configuration">Config v{active.configuration_version}</span>}
-      <ThemeToggle onToggle={onThemeToggle} theme={theme} />
-      <button aria-label="Open settings" className="icon-button mobile-settings" onClick={onSettingsOpen} type="button"><SettingsIcon /></button>
-    </header>
-  );
-}
-
-type RuntimeFeaturePanelsProps = Readonly<{
-  features: RuntimeFeatureSettings | null;
-  onSave: (next: RuntimeFeatureSettings) => void;
-  saving: boolean;
-  section: SettingsSection;
-  status: string | null;
-}>;
-
-function RuntimeFeaturePanels({ features, onSave, saving, section, status }: RuntimeFeaturePanelsProps) {
-  const advancedOptions = features ? [
-    ["Query rewriting", "query_rewriting", features.advanced_rag.query_rewriting],
-    ["Query expansion", "query_expansion", features.advanced_rag.query_expansion],
-    ["Dense retrieval", "dense_retrieval", features.advanced_rag.dense_retrieval],
-    ["Sparse retrieval", "sparse_retrieval", features.advanced_rag.sparse_retrieval],
-    ["Reranking", "reranking", features.advanced_rag.reranking],
-  ] as const : [];
-  const memoryOptions = features ? [
-    ["Short-term memory", "short_term", features.memory.short_term],
-    ["Summarization", "summarization", features.memory.summarization],
-    ["Long-term memory", "long_term", features.memory.long_term],
-  ] as const : [];
-  return (
-    <>
-      <FeatureSettingsPanel disabled={saving} enabled={features?.advanced_rag.enabled ?? false} hidden={section !== "rag"} onEnabledChange={(enabled) => features && onSave({ ...features, advanced_rag: { ...features.advanced_rag, enabled } })} options={advancedOptions} onOptionChange={(key, value) => features && onSave({ ...features, advanced_rag: { ...features.advanced_rag, [key]: value } })} title="Advanced RAG" />
-      <FeatureSettingsPanel disabled={saving} enabled={features?.memory.enabled ?? false} hidden={section !== "memory"} onEnabledChange={(enabled) => features && onSave({ ...features, memory: { ...features.memory, enabled } })} options={memoryOptions} onOptionChange={(key, value) => features && onSave({ ...features, memory: { ...features.memory, [key]: value } })} title="Memory" />
-      {status && (section === "rag" || section === "memory") && <output className="settings-status">{status}</output>}
-    </>
-  );
-}
-
-function optimisticMessages(input: string, attachments: Message["attachments"] = []) {
-  const timestamp = new Date().toISOString();
-  const userId = `optimistic-user-${crypto.randomUUID()}`;
-  const assistantId = `streaming-assistant-${crypto.randomUUID()}`;
-  return {
-    userId,
-    assistantId,
-    messages: [
-      { id: userId, role: "user", content: input, created_at: timestamp, attachments },
-      { id: assistantId, role: "assistant", content: "", created_at: timestamp, attachments: [], pending: true },
-    ] satisfies DraftMessage[],
-  };
-}
-
-function evaluationGateStatus(run: EvaluationRun): string {
-  if (!run.summary) return "Awaiting results";
-  return run.summary.gate.passed ? "Gate passed" : "Gate failed";
-}
-
 
 export function ChatWorkspace() {
   const [models, setModels] = useState<ModelCatalog | null>(null);
@@ -1031,7 +717,7 @@ export function ChatWorkspace() {
 
         <section aria-busy={streaming} className="conversation">
           <p aria-live="polite" className="sr-only">{streaming ? "Talos is responding." : ""}</p>
-          <ConversationContent whyReports={why.reports} active={active} agent={agent} endRef={endRef} loading={loading} messages={messages} onAttachmentOpen={(sourceId) => void openMessageAttachment(sourceId)} onSuggestion={setPrompt} streaming={streaming} usage={usage} />
+          <ConversationContent whyReports={why.reports} agent={agent} endRef={endRef} loading={loading} messages={messages} onAttachmentOpen={(sourceId) => void openMessageAttachment(sourceId)} onSuggestion={setPrompt} streaming={streaming} usage={usage} />
         </section>
 
         <Composer repositoryIntel={repositoryIntel} models={models} selectedModel={active?.model_profile_id || selectedModel || models?.default_model_id || ""} modelChanging={modelChanging} onModelChange={(id) => void changeModel(id)} why={why} allowedExtensions={allowedExtensions} attachment={attachment} cancelling={cancelling} contextEstimate={contextEstimate} error={error} fileRef={fileRef} onAttachmentOpen={() => attachment && setPreviewAttachment(attachment)} onAttachmentRemove={() => setAttachment(null)} onCancel={() => void cancelRun()} onDismissError={() => setError(null)} onDocumentSelect={(event) => void selectDocument(event)} onPromptChange={(value) => { if (!whyInputLocked.current) setPrompt(value); }} onPromptKeyDown={handlePromptKeyDown} onSubmit={(event) => void sendMessage(event)} prompt={prompt} promptRef={promptRef} runId={runId} speech={speech} streaming={streaming} uploading={uploading} uploadStatus={uploadStatus} />
@@ -1047,6 +733,7 @@ export function ChatWorkspace() {
         <div className="settings-heading">
           <button
             aria-label="Close settings"
+            title="Close settings"
             className="icon-button"
             id="settings-close"
             onClick={closeSettings}
@@ -1055,26 +742,7 @@ export function ChatWorkspace() {
             <CloseIcon />
           </button>
         </div>
-        <section
-          className="settings-view runtime-settings-view"
-          hidden={settingsSection !== "runtime"}
-        >
-          <dl className="settings-list">
-            <div><dt>Agent</dt><dd>{agent?.name ?? "-"}</dd></div>
-            <div><dt>Provider</dt><dd>{agent?.provider ?? "-"}</dd></div>
-            <div><dt>Model</dt><dd>{agent?.model ?? "-"}</dd></div>
-            <div><dt>Pipeline</dt><dd>{agent?.pipeline ?? "-"}</dd></div>
-            <div><dt>Current version</dt><dd>v{agent?.configuration_version ?? "-"}</dd></div>
-          </dl>
-          {settingsOpen && settingsSection === "runtime" && <ModelSettings catalog={models} onChange={setModels} defaultContext={Number((config.model as Record<string, unknown> | undefined)?.context_window_tokens) || 8192} defaultOutput={Number((config.model as Record<string, unknown> | undefined)?.max_output_tokens) || 1024} />}
-          <details className="config-details">
-            <summary>Safe resolved configuration</summary>
-            <pre>{JSON.stringify(config, null, 2)}</pre>
-          </details>
-          <div className="snapshot-card">
-            <strong>Snapshot behavior</strong>
-          </div>
-        </section>
+        <RuntimeSettings active={settingsOpen && settingsSection === "runtime"} agent={agent} config={config} models={models} onModelsChange={setModels} />
         <RuntimeFeaturePanels features={runtimeFeatures} onSave={(next) => void saveRuntimeFeatures(next)} saving={settingsSaving} section={settingsSection} status={settingsStatus} />
         {settingsOpen && settingsSection === "debug" && <DebugSettings />}
         {settingsOpen && (settingsSection === "tools" || settingsSection === "skills") && <ExtensionSettings key={settingsSection} section={settingsSection} />}
@@ -1103,7 +771,7 @@ export function ChatWorkspace() {
               <label htmlFor="evaluation-expected">Expected answer</label>
               <textarea id="evaluation-expected" maxLength={4000} onChange={(event) => setDatasetExpected(event.target.value)} required rows={3} value={datasetExpected} />
               <button className="save-settings-button" disabled={evaluationSubmitting} type="submit">
-                {evaluationSubmitting ? "SavingÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦" : "Save dataset"}
+                {evaluationSubmitting ? "Saving…" : "Save dataset"}
               </button>
             </form>
 
@@ -1112,20 +780,20 @@ export function ChatWorkspace() {
               <label htmlFor="evaluation-dataset">Dataset</label>
               <select id="evaluation-dataset" onChange={(event) => setSelectedDataset(event.target.value)} required value={selectedDataset}>
                 <option value="">Select a dataset</option>
-                {evaluationDatasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name} v{dataset.version} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {dataset.case_count} cases</option>)}
+                {evaluationDatasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name} v{dataset.version} Ã‚Â· {dataset.case_count} cases</option>)}
               </select>
               <label htmlFor="evaluation-baseline">Baseline configuration</label>
               <select id="evaluation-baseline" onChange={(event) => setBaselineConfiguration(event.target.value)} required value={baselineConfiguration}>
                 <option value="">Select baseline</option>
-                {evaluationConfigurations.map((item) => <option key={item.hash} value={item.hash}>v{item.version} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {item.model} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {item.hash.slice(0, 8)}</option>)}
+                {evaluationConfigurations.map((item) => <option key={item.hash} value={item.hash}>v{item.version} Ã‚Â· {item.model} Ã‚Â· {item.hash.slice(0, 8)}</option>)}
               </select>
               <label htmlFor="evaluation-candidate">Candidate configuration</label>
               <select id="evaluation-candidate" onChange={(event) => setCandidateConfiguration(event.target.value)} required value={candidateConfiguration}>
                 <option value="">Select candidate</option>
-                {evaluationConfigurations.map((item) => <option key={item.hash} value={item.hash}>v{item.version} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {item.model} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {item.hash.slice(0, 8)}</option>)}
+                {evaluationConfigurations.map((item) => <option key={item.hash} value={item.hash}>v{item.version} Ã‚Â· {item.model} Ã‚Â· {item.hash.slice(0, 8)}</option>)}
               </select>
               <button className="save-settings-button" disabled={evaluationSubmitting || evaluationConfigurations.length < 2 || baselineConfiguration === candidateConfiguration} type="submit">
-                {evaluationSubmitting ? "StartingÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦" : "Run comparison"}
+                {evaluationSubmitting ? "Starting…" : "Run comparison"}
               </button>
             </form>
           </div>
@@ -1140,7 +808,7 @@ export function ChatWorkspace() {
                 {evaluationRuns.map((run) => (
                   <details className="evaluation-run" key={run.id}>
                     <summary>
-                      <span><strong>{run.state}</strong><small>{run.id.slice(0, 8)} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {run.result_count} results</small></span>
+                      <span><strong>{run.state}</strong><small>{run.id.slice(0, 8)} Ã‚Â· {run.result_count} results</small></span>
                       <span className={run.summary?.gate.passed ? "gate-pass" : "gate-neutral"}>{evaluationGateStatus(run)}</span>
                     </summary>
                     <dl className="trace-facts">
@@ -1157,7 +825,7 @@ export function ChatWorkspace() {
                           return <article key={variant}>
                             <div><strong>{variant}</strong><span>{Math.round(result.pass_rate * 100)}% passed</span></div>
                             <div aria-label={`${variant} pass rate ${Math.round(result.pass_rate * 100)} percent`} className="evaluation-meter"><i style={{ width: `${Math.round(result.pass_rate * 100)}%` }} /></div>
-                            <small>P95 {result.p95_latency_ms.toLocaleString()} ms ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {(result.input_tokens + result.output_tokens).toLocaleString()} tokens</small>
+                            <small>P95 {result.p95_latency_ms.toLocaleString()} ms Ã‚Â· {(result.input_tokens + result.output_tokens).toLocaleString()} tokens</small>
                           </article>;
                         })}
                         <p className="evaluation-delta">Candidate pass-rate change: {(run.summary.pass_rate_delta * 100).toFixed(1)} percentage points.</p>
