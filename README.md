@@ -326,6 +326,9 @@ not update the package installed from PyPI.
 
 ## Help improve Talos
 
+Read the [contribution guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md),
+[security policy](SECURITY.md), and [changelog](CHANGELOG.md).
+
 [Open an issue](https://github.com/SamarthKumar3/TalosAI/issues) for a bug, setup problem,
 or feature suggestion. Include your OS, Python version, Talos version or commit,
 steps to reproduce, and what you expected. Remove credentials and private content.
