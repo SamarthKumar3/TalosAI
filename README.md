@@ -12,8 +12,7 @@ Talos is for developers who want a local assistant with source citations, their 
 and a record of what happened during a reply. Start with the Python package, or use the
 terminal and browser with local Docker services. You bring your own model API key.
 
-**Early release:** the published SDK is `talos-runtime 0.1.0`. Repository Intel and other
-newer source changes are available on GitHub `main`; they may not be in that PyPI version.
+**Early release:** GitHub `main` can include newer features than the package on PyPI.
 Windows is the tested development platform. Full first-time setup on Mac and Linux still
 needs validation.
 
@@ -27,6 +26,7 @@ needs validation.
 | Map how an application fits together | Ask for a high-level design and save a Mermaid diagram. |
 | Ask questions about your documents | Search indexed files and inspect the sources used in an answer. |
 | Add a task the assistant can perform | Add tools and Markdown skills through Settings or the CLI. |
+| Answer a question or review an action mid-run | Choose a numbered answer or type your own in the terminal or Web chat, then continue from the same spot. |
 | Understand an unexpected reply | Use `/why`, run traces, and `talos doctor` to inspect recorded evidence and setup. |
 | Build the agent into a Python app | Use `TalosAgent` without running Docker or a browser. |
 

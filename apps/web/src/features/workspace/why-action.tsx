@@ -2,7 +2,7 @@
 
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { apiJson } from "../../lib/talos-client/api-json";
-import { CloseIcon, PlusIcon } from "../../components/icons";
+import { CloseIcon, PaperclipIcon, PlusIcon } from "../../components/icons";
 
 export type WhyTarget = {
   message_id: string; run_id: string | null; offset: number;
@@ -120,14 +120,16 @@ export function useWhyAction(conversationId: string | null, eligible: boolean, c
 
 export type WhyAction = ReturnType<typeof useWhyAction>;
 
-export function WhyMenu({ action, disabled, onRepositoryIntel }: Readonly<{ action: WhyAction; disabled: boolean; onRepositoryIntel?: () => void }>) {
+export function WhyMenu({ action, disabled, onRepositoryIntel, onAttach, attachmentsDisabled }: Readonly<{
+  action: WhyAction; disabled: boolean; onRepositoryIntel?: () => void;
+  onAttach: () => void; attachmentsDisabled: boolean;
+}>) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const option = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    option.current?.focus();
+    menu.current?.querySelector<HTMLButtonElement>(".why-popover button:not(:disabled)")?.focus();
     function close(event: PointerEvent) {
       if (!menu.current?.contains(event.target as Node)) setOpen(false);
     }
@@ -140,11 +142,16 @@ export function WhyMenu({ action, disabled, onRepositoryIntel }: Readonly<{ acti
     <button aria-label="Composer actions" title="Add an action" aria-expanded={open} aria-controls="composer-actions" className="attachment-button" disabled={disabled || action.active || action.busy} onClick={() => setOpen(!open)} ref={button} type="button"><PlusIcon /></button>
     {open && <div className="why-popover" id="composer-actions" role="group" aria-label="Actions">
       <strong>Actions</strong>
-      <button disabled={!action.eligible} ref={option} type="button" onClick={() => { setOpen(false); void action.activate(); }}>
+      <button disabled={!action.eligible} type="button" onClick={() => { setOpen(false); void action.activate(); }}>
         <strong>Why</strong><span>Explain and debug a previous Talos reply</span>
       </button>
       {!action.eligible && <p>There are no previous Talos responses to inspect.</p>}
       {onRepositoryIntel && <button type="button" onClick={() => { setOpen(false); onRepositoryIntel(); }}><strong>Repository Intel</strong><span>Ask about a GitHub repository or create its HLD</span></button>}
+      <button aria-label="Attach a document for RAG" disabled={attachmentsDisabled} type="button"
+        onClick={() => { setOpen(false); button.current?.focus(); onAttach(); }}>
+        <strong className="composer-attach-option"><PaperclipIcon /> Attach document</strong>
+        <span>{attachmentsDisabled ? "Document uploads are unavailable" : "Add a document to this message"}</span>
+      </button>
     </div>}
   </div>;
 }

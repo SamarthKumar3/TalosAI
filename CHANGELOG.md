@@ -3,8 +3,11 @@
 PyPI releases and GitHub source updates are listed separately. Installing from PyPI
 does not automatically include newer changes on `main`.
 
-## Unreleased — GitHub source
+## 0.2.0 — 2026-12-03 (GitHub source)
 
+- Answer Talos’s questions in the terminal or Web chat. Pick a numbered option or type your own, then continue the same conversation.
+- Review actions before tools set up for approval run. Approve once, reject, or give feedback.
+- The Web message box has smaller controls. Attachments are in the **+** menu, and the microphone is next to Send.
 - Repository Intel in chat: select a GitHub repository, keep it selected for follow-up
   questions, inspect cited file chips, and download a Mermaid diagram.
 - One-time token input for private GitHub repository imports.
@@ -13,8 +16,7 @@ does not automatically include newer changes on `main`.
 - Clearer SDK, terminal and browser onboarding, with an offline SDK check.
 - Public contribution and security guidance, issue forms and a pull request template.
 
-These entries describe source changes, not a new PyPI version. Review the code and
-applicable source checks before using an unreleased commit.
+This version is available from the GitHub source release.
 
 ## 0.1.0 — 2026-10-12
 

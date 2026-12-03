@@ -29,7 +29,7 @@ const ALLOWED_ROUTES = [
   /^knowledge$/,
   /^knowledge\/jobs\/[A-Za-z0-9-]+$/,
   /^knowledge\/[A-Za-z0-9-]+\/preview$/,
-  /^runs\/[A-Za-z0-9-]+\/cancel$/,
+  /^runs\/[A-Za-z0-9-]+\/(?:cancel|resume)$/,
 ];
 
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;

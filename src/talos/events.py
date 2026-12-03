@@ -28,6 +28,8 @@ class EventType(StrEnum):
     MEMORY_SUMMARY_CREATED = "memory.summary_created"
     MEMORY_COMPACTING = "memory.compacting"
     RUN_RECONCILED = "run.reconciled"
+    HUMAN_INPUT_REQUIRED = "run.human_input_required"
+    RUN_RESUMED = "run.resumed"
 
 
 @dataclass(frozen=True, slots=True)

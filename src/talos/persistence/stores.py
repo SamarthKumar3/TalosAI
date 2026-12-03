@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from talos.domain import (
     ConfigurationSnapshot,
@@ -241,7 +241,9 @@ class SqlRuntimeEventStore:
             for row in rows
         ]
 
-    async def append(self, event: RuntimeEvent) -> None:
+    async def append(
+        self, event: RuntimeEvent, *, checkpoint: dict[str, Any] | None = None
+    ) -> None:
         async with self._database.sessions.begin() as session:
             run = await session.get(AgentRunRow, event.run_id)
             if run is None:
@@ -254,6 +256,9 @@ class SqlRuntimeEventStore:
                     started_at=event.occurred_at,
                 )
                 session.add(run)
+            if checkpoint is not None:
+                run.state = "waiting_for_input"
+                run.human_input = checkpoint
             payload = _json_mapping(event.payload)
             session.add(
                 RuntimeEventRow(
@@ -290,6 +295,41 @@ class SqlRuntimeEventStore:
                 run.finished_at = event.occurred_at
                 code = payload.get("code")
                 run.error_code = str(code) if code is not None else None
+
+    async def human_input(self, run_id: str) -> dict[str, Any] | None:
+        async with self._database.sessions() as session:
+            return await session.scalar(
+                select(AgentRunRow.human_input).where(
+                    AgentRunRow.id == run_id,
+                    AgentRunRow.state == "waiting_for_input",
+                )
+            )
+
+    async def pending_human_input(self, conversation_id: str) -> dict[str, Any] | None:
+        async with self._database.sessions() as session:
+            return await session.scalar(
+                select(AgentRunRow.human_input)
+                .where(
+                    AgentRunRow.conversation_id == conversation_id,
+                    AgentRunRow.state == "waiting_for_input",
+                )
+                .order_by(AgentRunRow.started_at.desc())
+                .limit(1)
+            )
+
+    async def claim_human_input(self, run_id: str, interaction_id: str) -> bool:
+        async with self._database.sessions.begin() as session:
+            claimed = await session.scalar(
+                update(AgentRunRow)
+                .where(
+                    AgentRunRow.id == run_id,
+                    AgentRunRow.state == "waiting_for_input",
+                    AgentRunRow.human_input["prompt"]["id"].as_string() == interaction_id,
+                )
+                .values(state="running", human_input=None)
+                .returning(AgentRunRow.id)
+            )
+            return claimed is not None
 
     async def list_for_run(self, run_id: str, *, after_sequence: int = 0) -> list[RuntimeEvent]:
         async with self._database.sessions() as session:

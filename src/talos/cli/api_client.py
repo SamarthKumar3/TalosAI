@@ -11,6 +11,7 @@ import httpx
 from talos.config import TalosConfig
 from talos.domain import Conversation
 from talos.events import EventType, RuntimeEvent
+from talos.human_input import HumanAnswer, HumanInputConflict, HumanInputError
 from talos.why import WhyError, WhyReport
 
 
@@ -136,15 +137,56 @@ class ApiTalosAgent:
         prompt: str,
         *,
         conversation_id: str | None = None,
+        human_input: bool = False,
     ) -> AsyncIterator[RuntimeEvent]:
-        body = {"input": prompt, "conversation_id": conversation_id}
+        body: dict[str, object] = {
+            "input": prompt,
+            "conversation_id": conversation_id,
+            "human_input": human_input,
+        }
+        async for event in self._stream("chat/stream", body):
+            yield event
+
+    async def pending_input(self, conversation_id: str) -> dict[str, object] | None:
+        async with self._client_context() as client:
+            response = await client.get(
+                f"{self._api_base}/api/v1/conversations/{conversation_id}",
+                headers=self._headers,
+            )
+            response.raise_for_status()
+            return cast(dict[str, object] | None, response.json().get("pending_input"))
+
+    async def resume(
+        self,
+        run_id: str,
+        interaction_id: str,
+        answer: HumanAnswer,
+    ) -> AsyncIterator[RuntimeEvent]:
+        async for event in self._stream(
+            f"runs/{run_id}/resume",
+            {"id": interaction_id, **answer.model_dump(exclude_none=True)},
+        ):
+            yield event
+
+    async def _stream(
+        self,
+        path: str,
+        body: dict[str, object],
+    ) -> AsyncIterator[RuntimeEvent]:
         async with self._client_context() as client:
             async with client.stream(
                 "POST",
-                f"{self._api_base}/api/v1/chat/stream",
+                f"{self._api_base}/api/v1/{path}",
                 headers=self._headers,
                 json=body,
             ) as response:
+                if response.status_code in {400, 409}:
+                    await response.aread()
+                    error = response.json()
+                    if error.get("code") == HumanInputError.code:
+                        raise HumanInputError(error["message"])
+                    if error.get("code") == HumanInputConflict.code:
+                        raise HumanInputConflict(error["message"])
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):

@@ -13,7 +13,7 @@ import { ChatModelPicker, type ModelCatalog } from "@/features/settings/model-se
 import { AttachmentChip, MessageAttachmentCard, type SelectedAttachment } from "@/components/attachment-preview";
 import { ResponseLoading } from "@/components/response-loading";
 import { useSpeechInput } from "@/components/use-speech-input";
-import { MenuIcon, MicrophoneIcon, PaperclipIcon, RedoIcon, SendIcon, SettingsIcon, StopIcon } from "@/components/icons";
+import { MenuIcon, MicrophoneIcon, RedoIcon, SendIcon, SettingsIcon, StopIcon } from "@/components/icons";
 
 export type DraftMessage = Message & { failed?: boolean; pending?: boolean };
 
@@ -129,9 +129,6 @@ export function Composer({
   const unavailable = streaming || uploading || why.busy || modelChanging;
   const inputDisabled = unavailable || why.active;
   const attachmentsDisabled = inputDisabled || allowedExtensions.length === 0;
-  const attachmentTitle = allowedExtensions.length
-    ? `Attach for RAG: ${allowedExtensions.join(", ")}`
-    : "RAG upload configuration is unavailable";
   return (
     <div className="composer-wrap">
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={onDismissError} type="button">Dismiss</button></div>}
@@ -146,13 +143,13 @@ export function Composer({
         <div className="composer-input-row"><textarea disabled={inputDisabled} onPaste={(event) => { if (inputDisabled) event.preventDefault(); }} id="talos-prompt" onChange={(event) => onPromptChange(event.target.value)} onKeyDown={onPromptKeyDown} placeholder={repositoryIntel.active ? (repositoryIntel.selected ? "Ask about this repository…" : "Add a repository link to analyse") : "Message Talos..."} ref={promptRef} rows={1} value={why.active ? "" : prompt} /></div>
         <div className="composer-toolbar">
           <div className="composer-tools">
-            <WhyMenu action={why} disabled={unavailable} onRepositoryIntel={() => { why.remove(); repositoryIntel.activate(); }} />
-            <button aria-label="Attach a document for RAG" className="attachment-button" disabled={attachmentsDisabled} onClick={() => fileRef.current?.click()} title={attachmentTitle} type="button"><PaperclipIcon /></button>
-            <button aria-label={speech.listening ? "Stop voice input" : "Start voice input"} aria-pressed={speech.listening} className={`voice-button ${speech.listening ? "is-listening" : ""}`} disabled={!speech.supported || inputDisabled} onClick={speech.toggle} title={speech.supported ? "Browser speech recognition may send audio to your browser provider" : "Voice input is unavailable in this browser"} type="button"><MicrophoneIcon /></button>
+            <WhyMenu action={why} disabled={unavailable} onRepositoryIntel={() => { why.remove(); repositoryIntel.activate(); }}
+              onAttach={() => fileRef.current?.click()} attachmentsDisabled={attachmentsDisabled} />
             <ChatModelPicker catalog={models} disabled={inputDisabled || !models || !!attachment} onChange={onModelChange} value={selectedModel} />
           </div>
           <div className="composer-send-group">
           {contextEstimate && <ContextWindowDetails estimate={contextEstimate} />}
+          <button aria-label={speech.listening ? "Stop voice input" : "Start voice input"} aria-pressed={speech.listening} className={`voice-button ${speech.listening ? "is-listening" : ""}`} disabled={!speech.supported || inputDisabled} onClick={speech.toggle} title={speech.supported ? "Browser speech recognition may send audio to your browser provider" : "Voice input is unavailable in this browser"} type="button"><MicrophoneIcon /></button>
           {streaming
             ? <button aria-label="Stop generation" title="Stop generation" className="send-button stop-button" disabled={!runId || cancelling} onClick={onCancel} type="button"><StopIcon /></button>
             : <button aria-label="Send message" title="Send message" className="send-button" disabled={modelChanging || (why.active ? why.busy || !why.target : !prompt.trim() || uploading || why.busy)} type="submit"><SendIcon /></button>}

@@ -135,8 +135,8 @@ class ToolRegistry:
         selected = name or function.__name__
         if selected in self._functions:
             raise ConfigurationError(f"Duplicate tool name: {selected}")
-        if model_enabled and side_effect:
-            raise ConfigurationError("Side-effectful SDK tools cannot be model enabled")
+        if selected == "ask_user":
+            raise ConfigurationError("ask_user is reserved for Talos questions")
         _validate_signature(function)
         self._functions[selected] = function
         self._custom_side_effects[selected] = side_effect
@@ -194,10 +194,13 @@ class ToolRegistry:
         except (TypeError, ValidationError) as exc:
             raise ToolError("Tool arguments failed validation") from exc
 
-    def model_specs(self) -> builtins.list[dict[str, Any]]:
+    def available_to_model(self, name: str, *, human_input: bool = False) -> bool:
+        return name in self._model_enabled and (human_input or not self.requires_approval(name))
+
+    def model_specs(self, *, human_input: bool = False) -> builtins.list[dict[str, Any]]:
         specs: builtins.list[dict[str, Any]] = []
         for name, function in sorted(self._functions.items()):
-            if name not in self._model_enabled or self.requires_approval(name):
+            if not self.available_to_model(name, human_input=human_input):
                 continue
             hints = get_type_hints(function)
             signature = inspect.signature(function)

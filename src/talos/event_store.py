@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Protocol
+from copy import deepcopy
+from typing import Any, Protocol
 
 from talos.events import EventType, RuntimeEvent
 
@@ -9,7 +10,15 @@ from talos.events import EventType, RuntimeEvent
 class RuntimeEventStore(Protocol):
     async def list_tool_events(self, conversation_id: str) -> list[RuntimeEvent]: ...
 
-    async def append(self, event: RuntimeEvent) -> None: ...
+    async def append(
+        self, event: RuntimeEvent, *, checkpoint: dict[str, Any] | None = None
+    ) -> None: ...
+
+    async def human_input(self, run_id: str) -> dict[str, Any] | None: ...
+
+    async def pending_human_input(self, conversation_id: str) -> dict[str, Any] | None: ...
+
+    async def claim_human_input(self, run_id: str, interaction_id: str) -> bool: ...
 
     async def list_for_run(self, run_id: str, *, after_sequence: int = 0) -> list[RuntimeEvent]: ...
 
@@ -19,11 +28,39 @@ class RuntimeEventStore(Protocol):
 class InMemoryRuntimeEventStore:
     def __init__(self) -> None:
         self.events: list[RuntimeEvent] = []
+        self._checkpoints: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
 
-    async def append(self, event: RuntimeEvent) -> None:
+    async def append(
+        self, event: RuntimeEvent, *, checkpoint: dict[str, Any] | None = None
+    ) -> None:
         async with self._lock:
             self.events.append(event)
+            if checkpoint is not None:
+                self._checkpoints[event.run_id] = deepcopy(checkpoint)
+
+    async def human_input(self, run_id: str) -> dict[str, Any] | None:
+        async with self._lock:
+            return deepcopy(self._checkpoints.get(run_id))
+
+    async def pending_human_input(self, conversation_id: str) -> dict[str, Any] | None:
+        async with self._lock:
+            return next(
+                (
+                    deepcopy(item)
+                    for item in reversed(self._checkpoints.values())
+                    if item["conversation_id"] == conversation_id
+                ),
+                None,
+            )
+
+    async def claim_human_input(self, run_id: str, interaction_id: str) -> bool:
+        async with self._lock:
+            checkpoint = self._checkpoints.get(run_id)
+            if checkpoint is None or checkpoint["prompt"]["id"] != interaction_id:
+                return False
+            del self._checkpoints[run_id]
+            return True
 
     async def list_tool_events(self, conversation_id: str) -> list[RuntimeEvent]:
         async with self._lock:

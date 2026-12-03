@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -13,7 +13,8 @@ from talos.agent import TalosAgent
 from talos.cli.rendering import ShellRenderer, safe_configuration_rows
 from talos.cli.routing import COMMANDS, InputKind, RoutedInput, route_input
 from talos.errors import RunCancelledError, TalosError
-from talos.events import EventType
+from talos.events import EventType, RuntimeEvent
+from talos.human_input import HumanAnswer, HumanInputError, HumanPrompt
 from talos.skills import Skill
 from talos.why import parse_why_offset
 
@@ -84,26 +85,34 @@ class TalosShell:
                 continue
             await self._run_message(routed.text)
 
-    async def _run_message(self, prompt: str) -> None:
+    async def _run_message(
+        self, prompt: str, *, pending: Mapping[str, object] | None = None
+    ) -> None:
         response = ""
         try:
-            async for event in self._agent.stream(
-                prompt,
-                conversation_id=self._conversation_id,
-            ):
-                if event.type is EventType.RUN_STARTED:
-                    self._active_run_id = event.run_id
-                    self._conversation_id = event.conversation_id
-                elif event.type is EventType.RESPONSE_DELTA:
-                    delta = str(event.payload["text"])
-                    response += delta
-                    self._renderer.delta(delta)
-                elif event.type is EventType.RESPONSE_COMPLETED:
-                    usage = event.payload["usage"]
-                    if not isinstance(usage, dict):
-                        raise TypeError("Runtime usage payload is invalid")
-                    self._input_tokens += int(usage["input_tokens"])
-                    self._output_tokens += int(usage["output_tokens"])
+            if pending is not None:
+                self._active_run_id = str(pending["run_id"])
+                stream = await self._ask_human(pending)
+            elif hasattr(self._agent, "resume"):
+                stream = self._agent.stream(
+                    prompt, conversation_id=self._conversation_id, human_input=True
+                )
+            else:
+                stream = self._agent.stream(prompt, conversation_id=self._conversation_id)
+            while True:
+                try:
+                    delta, next_question = await self._read_run_stream(stream)
+                except HumanInputError as exc:
+                    if pending is None:
+                        raise
+                    self._renderer.text(str(exc), style="yellow")
+                    stream = await self._ask_human(pending)
+                    continue
+                response += delta
+                if next_question is None:
+                    break
+                pending = next_question
+                stream = await self._ask_human(pending)
             self._renderer.end_response()
             self._history.append(Exchange(prompt, response))
             if self._artifacts_directory is not None:
@@ -119,7 +128,10 @@ class TalosShell:
                         self._renderer.text(f"Diagram could not be saved: {exc}", style="yellow")
         except KeyboardInterrupt:
             if self._active_run_id is not None:
-                self._agent.cancel(self._active_run_id)
+                if pending is None or not hasattr(self._agent, "cancel_pending"):
+                    self._agent.cancel(self._active_run_id)
+                else:
+                    await self._agent.cancel_pending(self._active_run_id)
             self._renderer.end_response()
             self._renderer.text("Run cancelled. The shell is still active.", style="yellow")
         except RunCancelledError:
@@ -133,8 +145,62 @@ class TalosShell:
             self._renderer.text(
                 "Could not reach the local runtime. Run talos doctor and retry.", style="red"
             )
+        except EOFError:
+            self._renderer.text(
+                "The question is still open. Use /history with the conversation ID to return."
+            )
         finally:
             self._active_run_id = None
+
+    async def _read_run_stream(
+        self,
+        stream: AsyncIterator[RuntimeEvent],
+    ) -> tuple[str, Mapping[str, object] | None]:
+        response = ""
+        pending = None
+        async for event in stream:
+            if event.type in {EventType.RUN_STARTED, EventType.RUN_RESUMED}:
+                self._active_run_id = event.run_id
+                self._conversation_id = event.conversation_id
+            elif event.type is EventType.HUMAN_INPUT_REQUIRED:
+                pending = event.payload
+            elif event.type is EventType.RESPONSE_DELTA:
+                delta = str(event.payload["text"])
+                response += delta
+                self._renderer.delta(delta)
+            elif event.type is EventType.RESPONSE_COMPLETED:
+                usage = event.payload["usage"]
+                if not isinstance(usage, dict):
+                    raise TypeError("Runtime usage payload is invalid")
+                self._input_tokens += int(usage["input_tokens"])
+                self._output_tokens += int(usage["output_tokens"])
+        return response, pending
+
+    async def _ask_human(self, pending: Mapping[str, object]) -> AsyncIterator[RuntimeEvent]:
+        question = HumanPrompt.model_validate(pending)
+        assert self._active_run_id is not None
+        reader = getattr(self._reader, "read_human_input", None)
+        if reader is not None:
+            answer: HumanAnswer = await reader(question)
+        else:
+            self._renderer.text(question.question)
+            if question.details:
+                self._renderer.text(json.dumps(question.details, ensure_ascii=False, indent=2))
+            for index, option in enumerate(question.options, start=1):
+                self._renderer.text(f"{index}. {option}")
+            self._renderer.text(f"{question.index}/{question.total}")
+            while True:
+                value = (
+                    await self._reader.read("Choose a number or enter a custom value: ")
+                ).strip()
+                if 0 < len(value) <= 2000:
+                    break
+            answer = (
+                HumanAnswer(option=int(value) - 1)
+                if value in {str(index) for index in range(1, len(question.options) + 1)}
+                else HumanAnswer(custom=value)
+            )
+        return self._agent.resume(self._active_run_id, question.id, answer)
 
     async def _run_command(self, routed: RoutedInput) -> bool:
         command = routed.command
@@ -195,6 +261,9 @@ class TalosShell:
                 self._renderer.text(
                     f"Selected conversation {conversation.id}. Use /why to inspect it."
                 )
+                pending = await self._agent.pending_input(conversation.id)
+                if pending is not None:
+                    await self._run_message("", pending=pending)
             except TalosError as exc:
                 self._renderer.text(str(exc), style="yellow")
             return

@@ -37,9 +37,12 @@ from talos.api.contracts import (
     MemoryCreateRequest,
     MessageAttachmentResponse,
     MessageResponse,
+    PendingHumanInput,
     RepositoryIndexRequest,
     RepositorySearchRequest,
+    ResumeRunRequest,
     RuntimeFeatureSettingsUpdate,
+    StreamingChatRequest,
     ToolApprovalDecisionRequest,
     ToolInvokeRequest,
     ToolUsageResponse,
@@ -54,6 +57,7 @@ from talos.errors import ConfigurationError, ConversationNotFoundError, TalosErr
 from talos.event_store import RuntimeEventStore
 from talos.events import EventType, RuntimeEvent
 from talos.extensions import ExtensionManager
+from talos.human_input import HumanAnswer, HumanInputConflict
 from talos.model_profiles import ModelProfileManager
 from talos.persistence.approvals import SqlToolApprovalStore, ToolProposal
 from talos.persistence.evaluation import SqlEvaluationStore
@@ -216,7 +220,11 @@ def create_app(
 
     @app.exception_handler(TalosError)
     async def talos_error(request: Request, exc: TalosError) -> JSONResponse:
-        status = 404 if isinstance(exc, ConversationNotFoundError) else 400
+        status = (
+            409
+            if isinstance(exc, HumanInputConflict)
+            else (404 if isinstance(exc, ConversationNotFoundError) else 400)
+        )
         body = ErrorBody(
             code=exc.code,
             message=str(exc),
@@ -426,7 +434,10 @@ def _register_core_routes(
         conversation = await conversations.get(conversation_id)
         tool_events = await event_store.list_tool_events(conversation_id)
         return _conversation_response(
-            conversation, tool_events, title=agent.conversation_title(conversation)
+            conversation,
+            tool_events,
+            title=agent.conversation_title(conversation),
+            pending_input=await agent.pending_input(conversation_id),
         )
 
     @app.get("/api/v1/conversations/{conversation_id}/why", dependencies=[Depends(authorize)])
@@ -489,7 +500,7 @@ def _register_core_routes(
         responses=_CHAT_RESPONSES,
     )
     async def stream_chat(
-        body: ChatRequest,
+        body: StreamingChatRequest,
         request: Request,
         idempotency_key: str | None = Header(default=None),
     ) -> StreamingResponse:
@@ -505,22 +516,24 @@ def _register_core_routes(
             correlation_id=request.state.correlation_id,
             attachments=attachments,
             repository_mode=body.repository_mode,
+            human_input=body.human_input,
         )
-        first_event = await anext(event_stream)
+        return await _stream_response(event_stream)
 
-        async def events() -> AsyncIterator[str]:
-            yield _sse(first_event)
-            try:
-                async for event in event_stream:
-                    yield _sse(event)
-            except TalosError:
-                return
-
-        return StreamingResponse(events(), media_type="text/event-stream")
+    @app.post("/api/v1/runs/{run_id}/resume", dependencies=[Depends(authorize)])
+    async def resume_run(run_id: str, body: ResumeRunRequest) -> StreamingResponse:
+        await ensure_guardrails_loaded()
+        event_stream = agent.resume(
+            run_id, body.id, HumanAnswer(option=body.option, custom=body.custom)
+        )
+        return await _stream_response(event_stream)
 
     @app.post("/api/v1/runs/{run_id}/cancel", dependencies=[Depends(authorize)])
     async def cancel_run(run_id: str) -> dict[str, object]:
-        return {"run_id": run_id, "cancellation_requested": agent.cancel(run_id)}
+        return {
+            "run_id": run_id,
+            "cancellation_requested": await agent.cancel_pending(run_id) or agent.cancel(run_id),
+        }
 
     @app.get("/api/v1/runs/{run_id}/events", dependencies=[Depends(authorize)])
     async def replay_events(run_id: str, after_sequence: int = 0) -> list[dict[str, Any]]:
@@ -1242,6 +1255,7 @@ def _conversation_response(
     tool_events: list[RuntimeEvent] | None = None,
     *,
     title: str = "New conversation",
+    pending_input: dict[str, Any] | None = None,
 ) -> ConversationResponse:
     tools: dict[str, list[ToolUsageResponse]] = {}
     for event in tool_events or []:
@@ -1255,6 +1269,7 @@ def _conversation_response(
         if usage not in entries:
             entries.append(usage)
     return ConversationResponse(
+        pending_input=PendingHumanInput.model_validate(pending_input) if pending_input else None,
         repository=conversation.repository,
         title=title,
         id=conversation.id,
@@ -1299,6 +1314,20 @@ def _approval_response(proposal: ToolProposal) -> dict[str, object]:
 async def _matches_approval(proposal: ToolProposal, name: str, digest: str) -> bool:
     await asyncio.sleep(0)
     return proposal.name == name and proposal.argument_sha256 == digest
+
+
+async def _stream_response(event_stream: AsyncIterator[RuntimeEvent]) -> StreamingResponse:
+    first = await anext(event_stream)
+
+    async def events() -> AsyncIterator[str]:
+        yield _sse(first)
+        try:
+            async for event in event_stream:
+                yield _sse(event)
+        except TalosError:
+            return
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 def _sse(event: RuntimeEvent) -> str:
