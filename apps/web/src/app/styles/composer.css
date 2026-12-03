@@ -1,0 +1,62 @@
+.composer :is(.attachment-button, .voice-button, .send-button, .chat-model-trigger) {
+  min-height: 34px;
+  height: 34px;
+  color: var(--color-ink-soft);
+  background: transparent;
+  border-color: transparent;
+  border-radius: var(--radius-small);
+}
+
+.composer :is(.attachment-button, .voice-button, .send-button) { width: 34px; }
+.composer :is(.attachment-button, .voice-button, .send-button) svg { width: 18px; height: 18px; }
+.composer .chat-model-trigger { width: auto; max-width: 180px; padding: 4px 8px; }
+.composer .send-button:not(:disabled) { color: var(--color-accent-strong); }
+.composer .stop-button:not(:disabled) { color: var(--color-danger); }
+
+.composer :is(.attachment-button, .voice-button, .send-button, .chat-model-trigger):is(:hover, :active):not(:disabled),
+.composer :is(.attachment-button, .chat-model-trigger)[aria-expanded="true"],
+.composer .voice-button.is-listening {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  border-color: transparent;
+}
+
+.composer-attach-option { display: flex; align-items: center; gap: 6px; }
+.composer-attach-option svg { width: 15px; height: 15px; }
+
+.human-input-card {
+  padding: 16px;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-large);
+}
+
+.human-input-card fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.human-input-card legend { padding: 0; font-weight: 650; overflow-wrap: anywhere; }
+.human-input-details { max-height: 160px; margin: 8px 0; padding: 8px; overflow: auto; background: var(--color-surface-muted); border-radius: var(--radius-small); white-space: pre-wrap; overflow-wrap: anywhere; }
+.human-input-options { display: grid; gap: 2px; margin: 8px 0; padding: 0; list-style: none; }
+.human-input-option { position: relative; display: block; cursor: pointer; }
+.human-input-option input { position: absolute; inset: 0; width: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.human-input-row { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: baseline; gap: 10px; min-height: 36px; padding: 8px 10px; border-radius: var(--radius-small); overflow-wrap: anywhere; }
+.human-input-option:hover .human-input-row { background: var(--color-surface-muted); }
+.human-input-option input:checked + .human-input-row { background: var(--color-accent-soft); }
+.human-input-option input:focus-visible + .human-input-row { outline: 2px solid var(--color-accent-strong); outline-offset: -2px; }
+.human-input-row > :first-child, .human-input-footer > span { color: var(--color-ink-soft); font-variant-numeric: tabular-nums; }
+.human-input-check { visibility: hidden; color: var(--color-accent-strong); }
+.human-input-option input:checked + .human-input-row .human-input-check { visibility: visible; }
+.human-input-custom { width: 100%; min-height: 38px; padding: 6px 10px; color: inherit; background: var(--color-surface); border: 1px solid var(--color-line-strong); border-radius: var(--radius-small); font: inherit; }
+.human-input-custom::placeholder { color: var(--color-ink-soft); }
+.human-input-hint, .human-input-error { margin: 6px 0 0; color: var(--color-ink-soft); font-size: .875rem; }
+.human-input-error { color: var(--color-danger); }
+.human-input-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: .875rem; }
+.human-input-footer .send-button { width: 36px; height: 36px; }
+.human-input-footer .send-button:disabled { color: var(--color-ink-soft); background: var(--color-surface-muted); opacity: 1; }
+
+@media (max-width: 480px) { .composer .chat-model-trigger { max-width: 112px; } }
+@media (pointer: coarse) {
+  .composer :is(.attachment-button, .voice-button, .send-button, .chat-model-trigger),
+  .human-input-row, .human-input-custom, .human-input-footer .send-button { min-height: 44px; }
+  .composer :is(.attachment-button, .voice-button, .send-button), .human-input-footer .send-button { min-width: 44px; }
+  .human-input-custom { font-size: 16px; }
+}

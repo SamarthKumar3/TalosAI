@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "talos-runtime"
-version = "0.1.0"
+version = "0.2.0"
 description = "Developer-first AI agent runtime and Python SDK"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -28,11 +28,11 @@ dependencies = [
 ]
 
 [project.urls]
-Changelog = "https://github.com/SamarthKumar3/TalosAI/blob/main/CHANGELOG.md"
-Documentation = "https://github.com/SamarthKumar3/TalosAI#readme"
 Homepage = "https://talos-showcase.vercel.app"
+Documentation = "https://github.com/SamarthKumar3/TalosAI#readme"
 Source = "https://github.com/SamarthKumar3/TalosAI"
 Issues = "https://github.com/SamarthKumar3/TalosAI/issues"
+Changelog = "https://github.com/SamarthKumar3/TalosAI/blob/main/CHANGELOG.md"
 
 [project.scripts]
 hi = "talos.cli.entrypoints:hi_main"

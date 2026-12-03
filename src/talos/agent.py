@@ -8,7 +8,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import asdict, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import MappingProxyType
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -29,8 +29,9 @@ from talos.errors import (
 )
 from talos.event_store import InMemoryRuntimeEventStore, RuntimeEventStore
 from talos.events import EventType, RuntimeEvent
-from talos.graph import GraphResult, PipelineExecutor
+from talos.graph import GraphPause, GraphResult, PipelineExecutor
 from talos.guardrails import GuardrailService
+from talos.human_input import HumanAnswer, HumanInputConflict, HumanInputError, HumanPrompt
 from talos.knowledge import InMemoryKnowledgeStore, KnowledgeHit, KnowledgeService, KnowledgeStore
 from talos.memory import InMemoryMemoryStore, MemoryRecord, MemoryService, MemoryStore
 from talos.observability import ObservabilityService, span_payload
@@ -436,7 +437,7 @@ class TalosAgent:
             manifest_callable(manifest, runner),
             name=manifest["name"],
             side_effect=manifest["kind"] == "python",
-            model_enabled=manifest["kind"] != "python",
+            model_enabled=manifest["kind"] != "python" or manifest.get("model_approval") is True,
         )
 
     def list_skills(self) -> tuple[Skill, ...]:
@@ -653,6 +654,7 @@ class TalosAgent:
         correlation_id: str | None = None,
         attachments: Sequence[MessageAttachment] = (),
         repository_mode: bool | None = None,
+        human_input: bool = False,
     ) -> AsyncIterator[RuntimeEvent]:
         _validate_run_request(prompt, conversation_id, idempotency_key)
         _validate_message_attachments(attachments, conversation_id)
@@ -661,13 +663,94 @@ class TalosAgent:
             if conversation_id is None
             else await self._store.get(conversation_id)
         )
-        config, provider = self._conversation_runtime(conversation)
         run_id = _run_id(conversation.id, idempotency_key)
         replay = await _replay_events(self._event_store, run_id, idempotency_key)
         if replay is not None:
             for event in replay:
                 yield event
             return
+        if human_input and await self.pending_input(conversation.id) is not None:
+            raise HumanInputConflict("Answer the pending question before sending another message")
+        execution = self._execution(
+            conversation,
+            prompt,
+            run_id,
+            correlation_id=correlation_id,
+            attachments=attachments,
+            repository_mode=repository_mode,
+            human_input=human_input,
+        )
+        async for event in self._stream_execution(execution):
+            yield event
+
+    async def pending_input(self, conversation_id: str) -> dict[str, Any] | None:
+        checkpoint = await self._event_store.pending_human_input(conversation_id)
+        if checkpoint is None:
+            return None
+        return {"run_id": checkpoint["run_id"], **checkpoint["prompt"]}
+
+    async def resume(
+        self,
+        run_id: str,
+        interaction_id: str,
+        answer: HumanAnswer,
+    ) -> AsyncIterator[RuntimeEvent]:
+        checkpoint = await self._event_store.human_input(run_id)
+        if checkpoint is None or checkpoint["prompt"]["id"] != interaction_id:
+            raise HumanInputConflict("This question has already been answered or is unavailable")
+        prompt = HumanPrompt.model_validate(checkpoint["prompt"])
+        prompt.answer(answer)
+        if prompt.kind == "approval" and answer.option == 0:
+            if datetime.now(UTC) >= datetime.fromisoformat(checkpoint["expires_at"]):
+                raise HumanInputError(
+                    "This approval expired. Reject it or enter feedback to continue."
+                )
+        if (
+            answer.custom is not None
+            and self._guardrails.inspect(answer.custom, stage="input").blocked
+        ):
+            raise HumanInputError("Talos could not accept this custom value")
+        conversation = await self._store.get(checkpoint["conversation_id"])
+        if conversation.configuration.content_hash != checkpoint["configuration_hash"]:
+            raise HumanInputConflict("The configuration for this paused run has changed")
+        execution = self._execution(conversation, "", run_id, human_input=True)
+        execution.checkpoint = checkpoint
+        execution.answer = answer
+        execution.sequence = checkpoint["sequence"]
+        if not await self._event_store.claim_human_input(run_id, interaction_id):
+            raise HumanInputConflict("This question has already been answered or is unavailable")
+        async for event in self._stream_execution(execution):
+            yield event
+
+    async def cancel_pending(self, run_id: str) -> bool:
+        checkpoint = await self._event_store.human_input(run_id)
+        if checkpoint is None or not await self._event_store.claim_human_input(
+            run_id, checkpoint["prompt"]["id"]
+        ):
+            return False
+        await self._event_store.append(
+            RuntimeEvent(
+                type=EventType.RUN_CANCELLED,
+                run_id=run_id,
+                conversation_id=checkpoint["conversation_id"],
+                sequence=checkpoint["sequence"] + 1,
+                payload={"code": "run_cancelled", "message": "The agent run was cancelled"},
+            )
+        )
+        return True
+
+    def _execution(
+        self,
+        conversation: Conversation,
+        prompt: str,
+        run_id: str,
+        *,
+        correlation_id: str | None = None,
+        attachments: Sequence[MessageAttachment] = (),
+        repository_mode: bool | None = None,
+        human_input: bool = False,
+    ) -> _AgentExecution:
+        config, provider = self._conversation_runtime(conversation)
 
         knowledge = KnowledgeService(
             self._knowledge.store, config.rag, environment=self._environment
@@ -676,9 +759,7 @@ class TalosAgent:
         repository = _repository_service(
             self._repository_store, knowledge, config, self._environment
         )
-        cancelled = asyncio.Event()
-        self._cancellations[run_id] = cancelled
-        execution = _AgentExecution(
+        return _AgentExecution(
             agent=self,
             conversation=conversation,
             config=config,
@@ -686,13 +767,17 @@ class TalosAgent:
             prompt=prompt,
             run_id=run_id,
             correlation_id=correlation_id,
-            cancelled=cancelled,
+            cancelled=asyncio.Event(),
             knowledge=knowledge,
             memory=memory,
             repository=repository,
             attachments=attachments,
             repository_mode=repository_mode,
+            human_input=human_input,
         )
+
+    async def _stream_execution(self, execution: _AgentExecution) -> AsyncIterator[RuntimeEvent]:
+        self._cancellations[execution.run_id] = execution.cancelled
         task = asyncio.create_task(execution.execute())
         try:
             while True:
@@ -706,7 +791,7 @@ class TalosAgent:
                 raise execution.raised
         finally:
             if not task.done():
-                cancelled.set()
+                execution.cancelled.set()
                 task.cancel()
 
     def _conversation_runtime(
@@ -783,7 +868,12 @@ async def _replay_events(
     existing = await event_store.list_for_run(run_id)
     if not existing:
         return None
-    terminal = {EventType.RUN_COMPLETED, EventType.RUN_CANCELLED, EventType.RUN_FAILED}
+    terminal = {
+        EventType.RUN_COMPLETED,
+        EventType.RUN_CANCELLED,
+        EventType.RUN_FAILED,
+        EventType.HUMAN_INPUT_REQUIRED,
+    }
     if existing[-1].type not in terminal:
         raise RunInProgressError("An equivalent agent run is already active")
     return existing
@@ -822,6 +912,7 @@ class _AgentExecution:
         repository: RepositoryIndexService | None,
         attachments: Sequence[MessageAttachment],
         repository_mode: bool | None,
+        human_input: bool,
     ) -> None:
         self.agent = agent
         self.conversation = conversation
@@ -836,6 +927,11 @@ class _AgentExecution:
         self.repository = repository
         self.attachments = tuple(attachments)
         self.repository_mode = repository_mode
+        self.human_input = human_input
+        self.checkpoint: dict[str, Any] | None = None
+        self.answer: HumanAnswer | None = None
+        self.remaining_seconds = float(config.budgets.max_execution_seconds)
+        self.active_started = time.monotonic()
         self.queue: asyncio.Queue[RuntimeEvent | object] = asyncio.Queue(maxsize=64)
         self.sequence = 0
         self.raised: BaseException | None = None
@@ -843,7 +939,13 @@ class _AgentExecution:
         self._compaction_notified = False
         self.root_span_id = uuid4().hex[:16]
 
-    async def emit(self, event_type: EventType, payload: Mapping[str, Any]) -> None:
+    async def emit(
+        self,
+        event_type: EventType,
+        payload: Mapping[str, Any],
+        *,
+        checkpoint: dict[str, Any] | None = None,
+    ) -> None:
         self.sequence += 1
         event = RuntimeEvent(
             type=event_type,
@@ -852,7 +954,10 @@ class _AgentExecution:
             sequence=self.sequence,
             payload=payload,
         )
-        await self.agent._event_store.append(event)
+        if checkpoint is None:
+            await self.agent._event_store.append(event)
+        else:
+            await self.agent._event_store.append(event, checkpoint=checkpoint)
         await self.queue.put(event)
 
     async def emit_span(
@@ -890,7 +995,12 @@ class _AgentExecution:
 
     async def execute(self) -> None:
         try:
-            await self._run()
+            if self.checkpoint is None:
+                await self._run()
+            else:
+                await self._resume()
+        except GraphPause as pause:
+            await self._pause(pause)
         except RunCancelledError as exc:
             self.raised = exc
             await self.emit(EventType.RUN_CANCELLED, {"code": exc.code, "message": str(exc)})
@@ -914,8 +1024,44 @@ class _AgentExecution:
                 {"code": "internal_error", "message": "The agent run failed"},
             )
         finally:
-            self.agent._cancellations.pop(self.run_id, None)
+            if self.agent._cancellations.get(self.run_id) is self.cancelled:
+                self.agent._cancellations.pop(self.run_id, None)
             await self.queue.put(_QUEUE_END)
+
+    async def _pause(self, pause: GraphPause) -> None:
+        prompt = pause.prompt.model_dump(exclude_none=True)
+        checkpoint = {
+            "run_id": self.run_id,
+            "conversation_id": self.conversation.id,
+            "configuration_hash": self.config.content_hash,
+            "sequence": self.sequence + 1,
+            "remaining_seconds": max(
+                0.0, self.remaining_seconds - (time.monotonic() - self.active_started)
+            ),
+            "expires_at": (
+                datetime.now(UTC)
+                + timedelta(
+                    seconds=int(
+                        self.agent._environment.get("TALOS_TOOL_APPROVAL_TTL_SECONDS", "600")
+                    ),
+                )
+            ).isoformat(),
+            "prompt": prompt,
+            "continuation": pause.continuation,
+        }
+        await self.emit(EventType.HUMAN_INPUT_REQUIRED, prompt, checkpoint=checkpoint)
+
+    async def _resume(self) -> None:
+        assert self.checkpoint is not None
+        self.remaining_seconds = self.checkpoint["remaining_seconds"]
+        self.active_started = time.monotonic()
+        await self.emit(EventType.RUN_RESUMED, {"id": self.checkpoint["prompt"]["id"]})
+        async with asyncio.timeout(self.remaining_seconds):
+            result = await self._execute_pipeline(
+                (), (), (), continuation=self.checkpoint["continuation"]
+            )
+        self._validate_usage(result.usage)
+        await self._complete_model_response(result)
 
     async def _run(self) -> None:
         await self.emit(EventType.RUN_STARTED, self._started_payload())
@@ -1180,21 +1326,7 @@ class _AgentExecution:
                 self.agent._guardrails,
             ),
         )
-        result = await PipelineExecutor(self.config.pipeline).execute(
-            config=self.config,
-            provider=self.provider,
-            messages=(*history, user_message),
-            user_input=self.prompt,
-            emit_delta=self._emit_delta,
-            cancelled=self.cancelled,
-            knowledge_hits=hits,
-            repository_hits=repository_hits,
-            tools=self.agent._tool_registries[self.config.content_hash],
-            emit_tool=self._emit_tool,
-            emit_retry=self._emit_retry,
-            guardrails=self.agent._guardrails,
-            on_compact=self._compact_context,
-        )
+        result = await self._execute_pipeline((*history, user_message), hits, repository_hits)
         await self.emit_span(
             "model.call",
             started_at,
@@ -1208,6 +1340,33 @@ class _AgentExecution:
             },
         )
         return result
+
+    async def _execute_pipeline(
+        self,
+        messages: Sequence[Message],
+        hits: Sequence[KnowledgeHit],
+        repository_hits: Sequence[RepositoryHit],
+        *,
+        continuation: dict[str, Any] | None = None,
+    ) -> GraphResult:
+        return await PipelineExecutor(self.config.pipeline).execute(
+            config=self.config,
+            provider=self.provider,
+            messages=messages,
+            user_input=self.prompt,
+            emit_delta=self._emit_delta,
+            cancelled=self.cancelled,
+            knowledge_hits=hits,
+            repository_hits=repository_hits,
+            tools=self.agent._tool_registries[self.config.content_hash],
+            emit_tool=self._emit_tool,
+            emit_retry=self._emit_retry,
+            guardrails=self.agent._guardrails,
+            on_compact=self._compact_context,
+            human_input=self.human_input,
+            continuation=continuation,
+            answer=self.answer,
+        )
 
     async def _emit_delta(self, text: str) -> None:
         await self.emit(EventType.RESPONSE_DELTA, {"text": text})

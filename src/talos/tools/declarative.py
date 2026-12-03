@@ -44,6 +44,7 @@ def parse_manifest(content: str) -> dict[str, Any]:
         "python_file",
         "function",
         "sha256",
+        "model_approval",
     }
     if set(value) - allowed or value.get("schema_version") != 1:
         raise ConfigurationError("Unknown tool fields or schema version")
@@ -55,6 +56,10 @@ def parse_manifest(content: str) -> dict[str, Any]:
     kind = value.get("kind")
     if not isinstance(kind, str) or kind not in {"template", "calculator", "python"}:
         raise ConfigurationError("Tool kind must be template, calculator or python")
+    if "model_approval" in value and (
+        kind != "python" or type(value["model_approval"]) is not bool
+    ):
+        raise ConfigurationError("model_approval is a boolean for reviewed Python tools")
     parameters = value.get("parameters")
     if not isinstance(parameters, dict) or len(parameters) > 16:
         raise ConfigurationError("Provide at most 16 named parameters")

@@ -7,6 +7,8 @@ export type {
   EvaluationRun,
   EvaluationVariantSummary,
   GuardrailSettings,
+  HumanAnswer,
+  HumanInput,
   KnowledgeJobCreated,
   KnowledgeJobStatus,
   KnowledgePreview,

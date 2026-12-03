@@ -1,4 +1,4 @@
-import type { EvaluationRun, Message, RuntimeEvent } from "@/lib/contracts";
+import type { EvaluationRun, HumanInput, Message, RuntimeEvent } from "@/lib/contracts";
 import { parseSseFrames, runtimeEventFromFrame } from "@/lib/sse";
 import type { DraftMessage } from "./workspace-view";
 
@@ -15,6 +15,7 @@ export function ragUploadLimits(config: Record<string, unknown>) {
 type StreamResult = {
   completed: boolean;
   failure: string | null;
+  pending: HumanInput | null;
 };
 
 function streamEventFailure(event: RuntimeEvent, current: string | null): string | null {
@@ -30,13 +31,15 @@ export async function consumeChatStream(
   onRuntimeEvent: (event: RuntimeEvent) => void,
 ): Promise<StreamResult> {
   if (!response.ok || !response.body) {
-    throw new Error(`Talos streaming failed with HTTP ${response.status}`);
+    const error = await response.json().catch(() => null) as { message?: string } | null;
+    throw new Error(error?.message ?? `Talos streaming failed with HTTP ${response.status}`);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let completed = false;
   let failure: string | null = null;
+  let pending: HumanInput | null = null;
   while (true) {
     const { done, value } = await reader.read();
     buffer += decoder.decode(value, { stream: !done });
@@ -45,11 +48,25 @@ export async function consumeChatStream(
     for (const frame of parsed.frames) {
       const runtimeEvent = runtimeEventFromFrame(frame);
       completed ||= runtimeEvent.type === "response.completed";
+      if (runtimeEvent.type === "run.human_input_required") pending = humanInputFromEvent(runtimeEvent);
+      else if (runtimeEvent.type === "run.resumed" || runtimeEvent.type === "run.cancelled") pending = null;
       failure = streamEventFailure(runtimeEvent, failure);
       onRuntimeEvent(runtimeEvent);
     }
-    if (done) return { completed, failure };
+    if (done) return { completed, failure, pending };
   }
+}
+
+function humanInputFromEvent(event: RuntimeEvent): HumanInput {
+  const { id, kind, question, options, index, total, details } = event.payload;
+  if (typeof id !== "string" || typeof question !== "string"
+    || (kind !== "question" && kind !== "approval")
+    || !Array.isArray(options) || options.some((item) => typeof item !== "string")
+    || typeof index !== "number" || typeof total !== "number") {
+    throw new Error("Talos returned an invalid question.");
+  }
+  return { id, run_id: event.run_id, kind, question, options, index, total,
+    details: details && typeof details === "object" ? details as Record<string, unknown> : null };
 }
 
 export function optimisticMessages(input: string, attachments: Message["attachments"] = []) {

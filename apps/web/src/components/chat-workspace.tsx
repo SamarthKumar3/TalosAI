@@ -10,6 +10,8 @@ import { useWhyAction } from "@/features/workspace/why-action";
 import { useRepositoryIntel } from "@/features/workspace/repository-intel";
 import { knowledgeContent, wait } from "@/features/workspace/workspace-utils";
 import { ConversationContent, Composer, WorkspaceTopbar, type DraftMessage } from "@/features/workspace/workspace-view";
+import { HumanInputCard } from "@/features/workspace/human-input-card";
+import type { HumanAnswer } from "@/lib/contracts";
 import { consumeChatStream, evaluationGateStatus, optimisticMessages, ragUploadLimits } from "@/features/workspace/workspace-run";
 import { useTheme } from "@/features/theme/use-theme";
 import { ExtensionSettings } from "@/features/extensions/extension-settings";
@@ -43,6 +45,7 @@ export function ChatWorkspace() {
   const [settingsStatus, setSettingsStatus] = useState<string | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [active, setActive] = useState<Conversation | null>(null);
+  const pendingInput = active?.pending_input;
   const [messages, setMessages] = useState<DraftMessage[]>([]);
   const [prompt, setPrompt] = useState("");
   const [contextEstimate, setContextEstimate] = useState<ContextEstimate | null>(null);
@@ -145,7 +148,7 @@ export function ChatWorkspace() {
   }, [messages, streaming, why.reports]);
 
   useEffect(() => {
-    if (loading || streaming || why.active || why.busy) return;
+    if (loading || streaming || pendingInput || why.active || why.busy) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void apiJson<ContextEstimate>("context/estimate", {
@@ -157,7 +160,7 @@ export function ChatWorkspace() {
       });
     }, 350);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [active?.id, loading, messages.length, prompt, streaming, why.active, why.busy]);
+  }, [active?.id, loading, messages.length, pendingInput, prompt, streaming, why.active, why.busy]);
 
   const refreshEvaluations = useCallback(async () => {
     const [configurationValue, datasetValue, runValue] = await Promise.all([
@@ -493,7 +496,7 @@ export function ChatWorkspace() {
     let input = originalInput;
     const repositoryMode = repositoryIntel.active;
     const attachmentToSend = attachment;
-    if (!input || streaming || uploading || modelChanging) return;
+    if (!input || streaming || uploading || modelChanging || pendingInput) return;
 
     speech.cancel();
     setError(null);
@@ -525,12 +528,21 @@ export function ChatWorkspace() {
           "Content-Type": "application/json",
           "Idempotency-Key": crypto.randomUUID(),
         },
-        body: JSON.stringify({ input, conversation_id: conversation.id, attachments: messageAttachments, repository_mode: repositoryMode }),
+        body: JSON.stringify({ input, conversation_id: conversation.id, attachments: messageAttachments, repository_mode: repositoryMode, human_input: true }),
       });
       const stream = await consumeChatStream(
         response,
         (runtimeEvent) => applyRuntimeEvent(runtimeEvent, optimistic.assistantId),
       );
+      if (stream.pending) {
+        const pending = stream.pending;
+        setActive((current) => current ? { ...current, pending_input: pending } : current);
+        setMessages((current) => current
+          .filter((item) => item.id !== assistantId)
+          .map((item) => item.id === optimisticUserId ? { ...item, pending: false } : item));
+        if (attachmentToSend) setAttachment(null);
+        return;
+      }
       if (!stream.completed) {
         throw new Error(stream.failure ?? "The response stream ended before Talos completed the message.");
       }
@@ -557,6 +569,50 @@ export function ChatWorkspace() {
       setCancelling(false);
       setRunId(null);
       promptRef.current?.focus();
+    }
+  }
+
+  async function resumeHumanInput(answer: HumanAnswer) {
+    if (!active || !pendingInput || streaming) return;
+    const conversationId = active.id;
+    const assistantId = `streaming-assistant-${crypto.randomUUID()}`;
+    setError(null);
+    setStreaming(true);
+    setMessages((current) => [...current, {
+      id: assistantId, role: "assistant", content: "", created_at: new Date().toISOString(),
+      attachments: [], pending: true,
+    }]);
+    try {
+      const response = await fetch(`/api/talos/runs/${pendingInput.run_id}/resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: pendingInput.id, ...answer }),
+      });
+      if (response.status === 409) {
+        const current = await apiJson<Conversation>(`conversations/${conversationId}`);
+        setActive(current);
+        setMessages(current.messages);
+        setError("This question is already answered or unavailable.");
+        return;
+      }
+      const stream = await consumeChatStream(response, (event) => applyRuntimeEvent(event, assistantId));
+      if (stream.pending) {
+        const pending = stream.pending;
+        setActive((current) => current ? { ...current, pending_input: pending } : current);
+        setMessages((current) => current.filter((item) => item.id !== assistantId));
+        return;
+      }
+      const current = await apiJson<Conversation>(`conversations/${conversationId}`);
+      setActive(current);
+      setMessages(current.messages);
+      if (!stream.completed) setError(stream.failure ?? "The response ended before Talos finished.");
+      await refreshConversations();
+    } catch (reason) {
+      setMessages((current) => current.filter((item) => item.id !== assistantId));
+      setError(reason instanceof Error ? reason.message : "The answer could not be sent.");
+    } finally {
+      setStreaming(false);
+      setRunId(null);
     }
   }
 
@@ -720,7 +776,9 @@ export function ChatWorkspace() {
           <ConversationContent whyReports={why.reports} agent={agent} endRef={endRef} loading={loading} messages={messages} onAttachmentOpen={(sourceId) => void openMessageAttachment(sourceId)} onSuggestion={setPrompt} streaming={streaming} usage={usage} />
         </section>
 
-        <Composer repositoryIntel={repositoryIntel} models={models} selectedModel={active?.model_profile_id || selectedModel || models?.default_model_id || ""} modelChanging={modelChanging} onModelChange={(id) => void changeModel(id)} why={why} allowedExtensions={allowedExtensions} attachment={attachment} cancelling={cancelling} contextEstimate={contextEstimate} error={error} fileRef={fileRef} onAttachmentOpen={() => attachment && setPreviewAttachment(attachment)} onAttachmentRemove={() => setAttachment(null)} onCancel={() => void cancelRun()} onDismissError={() => setError(null)} onDocumentSelect={(event) => void selectDocument(event)} onPromptChange={(value) => { if (!whyInputLocked.current) setPrompt(value); }} onPromptKeyDown={handlePromptKeyDown} onSubmit={(event) => void sendMessage(event)} prompt={prompt} promptRef={promptRef} runId={runId} speech={speech} streaming={streaming} uploading={uploading} uploadStatus={uploadStatus} />
+        {pendingInput
+          ? <HumanInputCard key={pendingInput.id} pending={pendingInput} busy={streaming} error={error} onAnswer={(answer) => void resumeHumanInput(answer)} />
+          : <Composer repositoryIntel={repositoryIntel} models={models} selectedModel={active?.model_profile_id || selectedModel || models?.default_model_id || ""} modelChanging={modelChanging} onModelChange={(id) => void changeModel(id)} why={why} allowedExtensions={allowedExtensions} attachment={attachment} cancelling={cancelling} contextEstimate={contextEstimate} error={error} fileRef={fileRef} onAttachmentOpen={() => attachment && setPreviewAttachment(attachment)} onAttachmentRemove={() => setAttachment(null)} onCancel={() => void cancelRun()} onDismissError={() => setError(null)} onDocumentSelect={(event) => void selectDocument(event)} onPromptChange={(value) => { if (!whyInputLocked.current) setPrompt(value); }} onPromptKeyDown={handlePromptKeyDown} onSubmit={(event) => void sendMessage(event)} prompt={prompt} promptRef={promptRef} runId={runId} speech={speech} streaming={streaming} uploading={uploading} uploadStatus={uploadStatus} />}
       </main>
 
       <main

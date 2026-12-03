@@ -7,13 +7,27 @@ export type ContextEstimate = {
   includes_retrieval: boolean;
 };
 
+export type HumanInput = {
+  id: string;
+  run_id: string;
+  kind: "question" | "approval";
+  question: string;
+  options: string[];
+  index: number;
+  total: number;
+  details?: Record<string, unknown> | null;
+};
+
+export type HumanAnswer = { option: number } | { custom: string };
+
 export type RuntimeEvent = {
   event_id: string;
   type:
     | "run.started" | "response.delta" | "response.completed" | "usage.recorded"
     | "run.completed" | "run.cancelled" | "run.failed" | "tool.completed"
     | "tool.failed" | "guardrail.blocked" | "retrieval.completed" | "model.retrying"
-    | "memory.summary_created" | "memory.compacting" | "run.reconciled" | "span.completed";
+    | "memory.summary_created" | "memory.compacting" | "run.reconciled" | "span.completed"
+    | "run.human_input_required" | "run.resumed";
   run_id: string;
   conversation_id: string;
   sequence: number;

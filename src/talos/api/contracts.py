@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from talos.human_input import HumanAnswer, HumanPrompt
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -20,6 +22,18 @@ class ChatRequest(StrictModel):
     conversation_id: str | None = None
     attachments: list[MessageAttachmentResponse] = Field(default_factory=list, max_length=10)
     repository_mode: bool | None = None
+
+
+class StreamingChatRequest(ChatRequest):
+    human_input: bool = False
+
+
+class ResumeRunRequest(HumanAnswer):
+    id: str = Field(min_length=36, max_length=36)
+
+
+class PendingHumanInput(HumanPrompt):
+    run_id: str
 
 
 class ContextEstimateRequest(StrictModel):
@@ -74,6 +88,7 @@ class ConversationResponse(ConversationCreateResponse):
     title: str = "New conversation"
     messages: list[MessageResponse]
     repository: dict[str, str] | None = None
+    pending_input: PendingHumanInput | None = None
 
 
 class RepositoryUrlRequest(StrictModel):

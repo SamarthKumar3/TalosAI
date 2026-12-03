@@ -12,6 +12,7 @@ from talos.errors import (
     TalosError,
 )
 from talos.events import EventType, RuntimeEvent
+from talos.human_input import HumanAnswer, HumanInputConflict, HumanInputError
 from talos.knowledge import KnowledgeService
 from talos.providers import FakeModelProvider, ModelProvider
 from talos.skills import Skill
@@ -26,6 +27,9 @@ __all__ = [
     "ExecutionTimeoutError",
     "ExecutionBudgets",
     "FakeModelProvider",
+    "HumanAnswer",
+    "HumanInputConflict",
+    "HumanInputError",
     "ModelProvider",
     "KnowledgeService",
     "ProviderAuthenticationError",

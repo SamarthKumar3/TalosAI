@@ -1,3 +1,5 @@
+import type { HumanInput } from "./runtime";
+
 export type MessageAttachment = {
   source_id: string;
   name: string;
@@ -16,6 +18,7 @@ export type Message = {
 };
 
 export type Conversation = {
+  pending_input?: HumanInput | null;
   repository?: { id: string; name: string } | null;
   title?: string;
   model_profile_id?: string | null;

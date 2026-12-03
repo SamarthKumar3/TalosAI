@@ -6,12 +6,13 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
-from typing import Any, TypedDict
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any, Never, TypedDict
 
 from talos.config import PipelineDefinition, TalosConfig
 from talos.context_window import ContextBudget, fit_messages
-from talos.domain import Message, MessageRole, Usage
+from talos.domain import Message, MessageAttachment, MessageRole, Usage
 from talos.errors import (
     ConfigurationError,
     ExecutionBudgetExceededError,
@@ -19,11 +20,13 @@ from talos.errors import (
     TalosError,
 )
 from talos.guardrails import GuardrailService
+from talos.human_input import ASK_USER, ASK_USER_SPEC, HumanAnswer, HumanPrompt, parse_questions
 from talos.knowledge import KnowledgeHit
 from talos.providers.base import ModelProvider, ModelRequest
 from talos.reliability import stream_with_retries
 from talos.repository_index import RepositoryHit
-from talos.tools.runtime import ToolError, ToolRegistry
+from talos.tools.runtime import Approval, ToolError, ToolRegistry
+from talos.why import safe_evidence
 
 DeltaCallback = Callable[[str], Awaitable[None]]
 ToolCallback = Callable[[str, str, str, int, str], Awaitable[None]]
@@ -44,6 +47,13 @@ class GraphResult:
     response: str
     usage: Usage
     citations: tuple[str, ...] = ()
+
+
+class GraphPause(Exception):
+    def __init__(self, prompt: HumanPrompt, continuation: dict[str, Any]) -> None:
+        super().__init__(prompt.question)
+        self.prompt = prompt
+        self.continuation = continuation
 
 
 class PipelineExecutor:
@@ -68,7 +78,11 @@ class PipelineExecutor:
         emit_retry: RetryCallback | None = None,
         guardrails: GuardrailService | None = None,
         on_compact: CompactionCallback | None = None,
+        human_input: bool = False,
+        continuation: dict[str, Any] | None = None,
+        answer: HumanAnswer | None = None,
     ) -> GraphResult:
+        order = _sequential_order(self._pipeline)
         context = _ExecutionContext(
             config=config,
             provider=provider,
@@ -81,6 +95,12 @@ class PipelineExecutor:
             emit_retry=emit_retry,
             guardrails=guardrails,
             on_compact=on_compact,
+            human_input=human_input and order is not None and order.count("chat_model_stream") == 1,
+            references=(
+                continuation["references"]
+                if continuation is not None
+                else _source_references(knowledge_hits, repository_hits)
+            ),
         )
         nodes = _ExecutionNodes(context)
         state: _GraphState = {
@@ -90,7 +110,6 @@ class PipelineExecutor:
             "usage": Usage(),
             "steps": 0,
         }
-        order = _sequential_order(self._pipeline)
         if order is None:
             result = await _compile_graph(self._pipeline, nodes).ainvoke(state)
         else:
@@ -98,8 +117,14 @@ class PipelineExecutor:
             for kind in order:
                 if kind not in handlers:
                     raise ConfigurationError(f"Unsupported pipeline node kind: {kind}")
-            for kind in order:
-                state.update(await handlers[kind](state))
+            remaining = (
+                order[order.index("chat_model_stream") :] if continuation is not None else order
+            )
+            for kind in remaining:
+                if kind == "chat_model_stream" and continuation is not None:
+                    state.update(await nodes.model(state, continuation=continuation, answer=answer))
+                else:
+                    state.update(await handlers[kind](state))
             result = state
         return await _graph_result(result, context)
 
@@ -117,6 +142,14 @@ class _ExecutionContext:
     emit_retry: RetryCallback | None
     guardrails: GuardrailService | None
     on_compact: CompactionCallback | None
+    human_input: bool
+    references: dict[str, str]
+
+    def model_specs(self) -> list[dict[str, Any]]:
+        tools = self.tools.model_specs(human_input=self.human_input) if self.tools else []
+        if self.human_input:
+            tools.append(ASK_USER_SPEC)
+        return tools
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,12 +178,30 @@ class _ExecutionNodes:
     async def persist(self, state: _GraphState) -> dict[str, Any]:
         return await self.context_step(state)
 
-    async def model(self, state: _GraphState) -> dict[str, Any]:
-        request_messages = _request_messages(state, self.context)
-        history_start = len(request_messages) - len(state["messages"])
-        usage = Usage()
-        steps = state.get("steps", 0)
-        tool_calls_used = 0
+    async def model(
+        self,
+        state: _GraphState,
+        *,
+        continuation: dict[str, Any] | None = None,
+        answer: HumanAnswer | None = None,
+    ) -> _GraphState:
+        context = self.context
+        if continuation is None:
+            request_messages = _request_messages(state, context)
+            history_start = len(request_messages) - len(state["messages"])
+            retrieval_index = (
+                history_start - 1 if context.knowledge_hits or context.repository_hits else None
+            )
+            usage, steps, tool_calls_used = Usage(), state.get("steps", 0), 0
+        else:
+            request_messages = [_restore_message(item) for item in continuation["messages"]]
+            history_start = continuation["history_start"]
+            retrieval_index = continuation["retrieval_index"]
+            usage = Usage(**continuation["usage"])
+            steps, tool_calls_used = continuation["steps"], continuation["tool_calls_used"]
+            blocked = await _finish_tool_turn(request_messages, continuation, context, answer)
+            if blocked is not None:
+                return await _complete_response(blocked, usage, steps, context, inspect=False)
         while True:
             _check_cancelled(self.context.cancelled)
             steps = _next_step({"steps": steps}, self.context.config)
@@ -163,7 +214,7 @@ class _ExecutionNodes:
                 output_tokens=config.model.max_output_tokens,
                 safety_tokens=config.model.context_safety_margin_tokens,
             )
-            tools = self.context.tools.model_specs() if self.context.tools is not None else ()
+            tools = context.model_specs()
             summary_limit = min(
                 config.memory.max_summary_characters, max(128, budget.input_tokens // 16)
             )
@@ -173,9 +224,7 @@ class _ExecutionNodes:
                 budget,
                 history_start=history_start,
                 summary_characters=summary_limit,
-                retrieval_index=(history_start - 1)
-                if self.context.knowledge_hits or self.context.repository_hits
-                else None,
+                retrieval_index=retrieval_index,
             )
             if compacted and self.context.on_compact is not None:
                 await self.context.on_compact(compacted, summary_limit)
@@ -183,17 +232,20 @@ class _ExecutionNodes:
             usage = turn.usage
             if not turn.calls:
                 return await _complete_response(turn.response, usage, steps, self.context)
-            registry = _tool_registry(turn, tool_calls_used, self.context)
-            assistant_calls, tool_messages, blocked = await _execute_tool_calls(
-                turn.calls, registry, self.context
-            )
+            _validate_tool_turn(turn, tool_calls_used, context)
+            tool_calls_used += len(turn.calls)
+            checkpoint = {
+                "history_start": history_start,
+                "retrieval_index": retrieval_index,
+                "usage": asdict(usage),
+                "steps": steps,
+                "tool_calls_used": tool_calls_used,
+                "calls": [turn.calls[index] for index in sorted(turn.calls)],
+                "results": [],
+            }
+            blocked = await _finish_tool_turn(request_messages, checkpoint, context)
             if blocked is not None:
                 return await _complete_response(blocked, usage, steps, self.context, inspect=False)
-            tool_calls_used += len(turn.calls)
-            request_messages.append(
-                Message(MessageRole.ASSISTANT, "", tool_calls=tuple(assistant_calls))
-            )
-            request_messages.extend(tool_messages)
 
     def handlers(self) -> dict[str, Any]:
         return {
@@ -317,7 +369,7 @@ async def _stream_turn(
         messages=messages,
         max_output_tokens=context.config.model.max_output_tokens,
         temperature=context.config.model.temperature,
-        tools=context.tools.model_specs() if context.tools is not None else (),
+        tools=context.model_specs(),
     )
     response = ""
     calls: dict[int, dict[str, str]] = {}
@@ -358,7 +410,7 @@ async def _complete_response(
     context: _ExecutionContext,
     *,
     inspect: bool = True,
-) -> dict[str, Any]:
+) -> _GraphState:
     if inspect and context.guardrails is not None:
         decision = context.guardrails.inspect(response, stage="output")
         if decision.blocked:
@@ -367,45 +419,159 @@ async def _complete_response(
     return {"response": response, "usage": usage, "steps": steps}
 
 
-def _tool_registry(
-    turn: _ModelTurn, tool_calls_used: int, context: _ExecutionContext
-) -> ToolRegistry:
+def _validate_tool_turn(turn: _ModelTurn, tool_calls_used: int, context: _ExecutionContext) -> None:
     if turn.response:
         raise ConfigurationError("Provider mixed visible text and tool calls")
-    if (
-        context.tools is None
-        or tool_calls_used + len(turn.calls) > context.config.budgets.max_tool_calls_per_run
-    ):
+    if tool_calls_used + len(turn.calls) > context.config.budgets.max_tool_calls_per_run:
         raise ExecutionBudgetExceededError("Maximum tool calls reached")
-    return context.tools
 
 
-async def _execute_tool_calls(
-    calls: dict[int, dict[str, str]],
-    tools: ToolRegistry,
+async def _finish_tool_turn(
+    messages: list[Message],
+    state: dict[str, Any],
     context: _ExecutionContext,
-) -> tuple[list[dict[str, Any]], list[Message], str | None]:
-    assistant_calls: list[dict[str, Any]] = []
-    tool_messages: list[Message] = []
-    for index in sorted(calls):
-        call = calls[index]
+    answer: HumanAnswer | None = None,
+) -> str | None:
+    calls: list[dict[str, str]] = state["calls"]
+    results: list[str] = state["results"]
+    action = state.pop("action", None)
+    for call in calls[len(results) :]:
+        _check_cancelled(context.cancelled)
         _validate_tool_call(call, context.config)
         arguments = _tool_arguments(call["arguments"])
         blocked = _guarded_value(arguments, "tool_input", context.guardrails)
         if blocked is not None:
-            return assistant_calls, tool_messages, blocked
-        result = await _invoke_tool(call, arguments, tools, context)
-        assistant_calls.append(_assistant_tool_call(call))
-        tool_message = Message(
-            MessageRole.TOOL,
-            json.dumps(result, ensure_ascii=False),
-            tool_call_id=call["id"],
-        )
-        tool_messages.append(tool_message)
-        blocked = _guarded_text(tool_message.content, "tool_output", context.guardrails)
+            return blocked
+        try:
+            if call["name"] == ASK_USER and context.human_input:
+                result = _question_result(arguments, messages, state, context, action, answer)
+            else:
+                result = await _tool_result(
+                    call, arguments, messages, state, context, action, answer
+                )
+        finally:
+            action, answer = None, None
+        serialized = json.dumps(result, ensure_ascii=False)
+        blocked = _guarded_text(serialized, "tool_output", context.guardrails)
         if blocked is not None:
-            return assistant_calls, tool_messages, blocked
-    return assistant_calls, tool_messages, None
+            return blocked
+        results.append(serialized)
+    messages.append(
+        Message(MessageRole.ASSISTANT, "", tool_calls=tuple(map(_assistant_tool_call, calls)))
+    )
+    messages.extend(
+        Message(MessageRole.TOOL, text, tool_call_id=call["id"])
+        for call, text in zip(calls, results, strict=True)
+    )
+    return None
+
+
+def _pause(
+    prompt: HumanPrompt,
+    messages: list[Message],
+    state: dict[str, Any],
+    context: _ExecutionContext,
+    action: dict[str, Any],
+) -> Never:
+    continuation = {
+        **state,
+        "messages": [
+            dict(asdict(item), created_at=item.created_at.isoformat()) for item in messages
+        ],
+        "references": context.references,
+        "action": action,
+    }
+    raise GraphPause(prompt, continuation)
+
+
+def _restore_message(item: dict[str, Any]) -> Message:
+    return Message(
+        **dict(
+            item,
+            role=MessageRole(item["role"]),
+            created_at=datetime.fromisoformat(item["created_at"]),
+            tool_calls=tuple(item["tool_calls"]),
+            attachments=tuple(MessageAttachment(**part) for part in item["attachments"]),
+        )
+    )
+
+
+def _question_result(
+    arguments: dict[str, Any],
+    messages: list[Message],
+    state: dict[str, Any],
+    context: _ExecutionContext,
+    action: dict[str, Any] | None,
+    answer: HumanAnswer | None,
+) -> dict[str, Any]:
+    questions = parse_questions(arguments)
+    answers: list[dict[str, str]] = [] if action is None else list(action["answers"])
+    if answer is not None:
+        question = questions[len(answers)]
+        value = answer.custom if answer.custom is not None else question.options[answer.option or 0]
+        answers.append({"question": question.question, "answer": value})
+    if len(answers) < len(questions):
+        question = questions[len(answers)]
+        _pause(
+            HumanPrompt(
+                kind="question",
+                question=question.question,
+                options=question.options,
+                index=len(answers) + 1,
+                total=len(questions),
+            ),
+            messages,
+            state,
+            context,
+            {"answers": answers},
+        )
+    return {"answers": answers}
+
+
+async def _tool_result(
+    call: dict[str, str],
+    arguments: dict[str, Any],
+    messages: list[Message],
+    state: dict[str, Any],
+    context: _ExecutionContext,
+    action: dict[str, Any] | None,
+    answer: HumanAnswer | None,
+) -> Any:
+    tools = context.tools
+    name = call["name"]
+    if tools is None or not tools.available_to_model(name, human_input=context.human_input):
+        raise ToolError("The requested tool is unavailable to the model")
+    if not tools.requires_approval(name):
+        return await _invoke_tool(call, arguments, tools, context)
+    tools.validate_arguments(name, arguments)
+    digest = _argument_hash(arguments)
+    version = tools.version(name)
+    if action is None:
+        details = safe_evidence(arguments, context.guardrails) if context.guardrails else arguments
+        if details != arguments or _contains_sensitive_key(arguments):
+            return {"status": "rejected", "reason": "Tool arguments could not be shown for review"}
+        _pause(
+            HumanPrompt(
+                kind="approval",
+                question=f"Allow Talos to run {name}?",
+                options=["Approve once", "Reject"],
+                tool=name,
+                details=details,
+            ),
+            messages,
+            state,
+            context,
+            {"version": version, "digest": digest, "call_id": call["id"]},
+        )
+    if action != {"version": version, "digest": digest, "call_id": call["id"]}:
+        return {"status": "rejected", "reason": "Tool version or arguments changed"}
+    if answer is None or answer.option != 0:
+        return {"status": "rejected", "feedback": answer.custom if answer else None}
+
+    async def approved(candidate: str, candidate_digest: str) -> bool:
+        return candidate == name and candidate_digest == digest and tools.version(name) == version
+
+    return await _invoke_tool(call, arguments, tools, context, approval=approved)
 
 
 def _validate_tool_call(call: dict[str, str], config: TalosConfig) -> None:
@@ -445,19 +611,37 @@ async def _invoke_tool(
     arguments: dict[str, Any],
     tools: ToolRegistry,
     context: _ExecutionContext,
+    *,
+    approval: Approval | None = None,
 ) -> Any:
-    argument_hash = hashlib.sha256(
-        json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    ).hexdigest()
+    argument_hash = _argument_hash(arguments)
     version = tools.version(call["name"])
     started = time.perf_counter()
     try:
-        result = await tools.call(call["name"], arguments)
+        result = await tools.call(call["name"], arguments, approval=approval)
     except ToolError:
         await _emit_tool_result(call["name"], argument_hash, version, started, "failed", context)
         raise
     await _emit_tool_result(call["name"], argument_hash, version, started, "completed", context)
     return result
+
+
+def _argument_hash(arguments: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def _contains_sensitive_key(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(
+            re.search(r"password|secret|token|api.?key|credential", key, re.I)
+            or _contains_sensitive_key(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(map(_contains_sensitive_key, value))
+    return False
 
 
 async def _emit_tool_result(
@@ -488,8 +672,7 @@ def _assistant_tool_call(call: dict[str, str]) -> dict[str, Any]:
 
 async def _graph_result(result: _GraphState, context: _ExecutionContext) -> GraphResult:
     referenced = set(re.findall(r"\[[KR]\d+\]", result["response"]))
-    valid = {f"[{hit.marker}]" for hit in context.knowledge_hits}
-    valid.update(f"[{hit.marker}]" for hit in context.repository_hits)
+    valid = set(context.references)
     if referenced - valid:
         raise ConfigurationError("Model cited a source that was not supplied")
     blocked = context.guardrails is not None and result["response"].startswith(
@@ -499,26 +682,28 @@ async def _graph_result(result: _GraphState, context: _ExecutionContext) -> Grap
         referenced = valid
     response = result["response"]
     if referenced:
-        source_block = _source_block(referenced, context)
+        source_block = "\n\nSources:\n" + "\n".join(
+            f"- {marker} {context.references[marker]}" for marker in sorted(referenced)
+        )
         response += source_block
         await context.emit_delta(source_block)
     return GraphResult(response, result["usage"], tuple(sorted(referenced)))
 
 
-def _source_block(referenced: set[str], context: _ExecutionContext) -> str:
-    references = {f"[{hit.marker}]": _knowledge_reference(hit) for hit in context.knowledge_hits}
+def _source_references(
+    knowledge_hits: Sequence[KnowledgeHit], repository_hits: Sequence[RepositoryHit]
+) -> dict[str, str]:
+    references = {f"[{hit.marker}]": _knowledge_reference(hit) for hit in knowledge_hits}
     references.update(
         {
             f"[{hit.marker}]": (
                 f"{hit.path}:{hit.start_line}-{hit.end_line} "
                 f"(commit {hit.commit}, snapshot {hit.snapshot})"
             )
-            for hit in context.repository_hits
+            for hit in repository_hits
         }
     )
-    return "\n\nSources:\n" + "\n".join(
-        f"- {marker} {references[marker]}" for marker in sorted(referenced)
-    )
+    return references
 
 
 def _next_step(state: _GraphState, config: TalosConfig) -> int:
