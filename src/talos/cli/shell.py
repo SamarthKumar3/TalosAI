@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 import httpx
+from prompt_toolkit.patch_stdout import patch_stdout
 
 from talos.agent import TalosAgent
+from talos.cli.message_queue import MessageQueue, QueuedMessage
 from talos.cli.rendering import ShellRenderer, safe_configuration_rows
 from talos.cli.routing import COMMANDS, InputKind, RoutedInput, route_input
 from talos.errors import RunCancelledError, TalosError
@@ -62,12 +66,31 @@ class TalosShell:
         self._history: list[Exchange] = []
         self._input_tokens = 0
         self._output_tokens = 0
+        self._queues: dict[str | None, MessageQueue] = {}
+        self._steering_tasks: set[asyncio.Task[None]] = set()
+        self._stop_requested = False
+
+    @property
+    def _queue(self) -> MessageQueue:
+        return self._queues.setdefault(self._conversation_id, MessageQueue())
 
     async def run(self) -> None:
         self._renderer.welcome(self._agent.config.agent_name, self._agent.config.model.model_id)
         while True:
             try:
-                value = await self._reader.read(f"{self._prompt_name}> ")
+                queue = self._queue
+                prompt = f"{self._prompt_name}> "
+                read_queue = getattr(self._reader, "read_queue", None)
+                if read_queue is not None and (queue.items or queue.draft):
+                    value = await read_queue(
+                        prompt,
+                        queue,
+                        running=False,
+                        steer=self._send_now,
+                        cancel_run=self._cancel_active,
+                    )
+                else:
+                    value = await self._reader.read(prompt)
             except EOFError:
                 self._renderer.text("Goodbye.")
                 return
@@ -75,33 +98,73 @@ class TalosShell:
                 continue
             routed = route_input(value)
             if routed.kind is InputKind.EMPTY:
+                selected = queue.next_message()
+                if selected is not None:
+                    await self._run_message(selected.text, queued=selected)
                 continue
             if routed.kind is InputKind.INVALID:
                 self._renderer.text(routed.error, style="yellow")
                 continue
             if routed.kind is InputKind.COMMAND:
+                queue.draft = ""
                 if await self._run_command(routed):
                     return
                 continue
-            await self._run_message(routed.text)
+            queue.draft = ""
+            if queue.items:
+                if queue.enqueue(routed.text):
+                    queue.auto_advance = True
+                    selected = queue.next_message()
+                    if selected is not None:
+                        await self._run_message(selected.text, queued=selected)
+            else:
+                await self._run_message(routed.text)
 
     async def _run_message(
-        self, prompt: str, *, pending: Mapping[str, object] | None = None
+        self,
+        prompt: str,
+        *,
+        pending: Mapping[str, object] | None = None,
+        queued: QueuedMessage | None = None,
     ) -> None:
+        while True:
+            self._stop_requested = False
+            completed = await self._run_one_message(prompt, pending=pending, queued=queued)
+            queue = self._queue
+            queue.auto_advance = completed and not self._stop_requested
+            queued = queue.next_message()
+            if queued is None:
+                return
+            prompt, pending = queued.text, None
+
+    async def _run_one_message(
+        self,
+        prompt: str,
+        *,
+        pending: Mapping[str, object] | None,
+        queued: QueuedMessage | None,
+    ) -> bool:
         response = ""
+        completed = False
+        retain_steering = False
+        if queued is not None:
+            queued.sending = True
         try:
             if pending is not None:
                 self._active_run_id = str(pending["run_id"])
                 stream = await self._ask_human(pending)
             elif hasattr(self._agent, "resume"):
                 stream = self._agent.stream(
-                    prompt, conversation_id=self._conversation_id, human_input=True
+                    prompt,
+                    conversation_id=self._conversation_id,
+                    human_input=True,
+                    idempotency_key=queued.id if queued and self._conversation_id else None,
                 )
             else:
                 stream = self._agent.stream(prompt, conversation_id=self._conversation_id)
             while True:
                 try:
-                    delta, next_question = await self._read_run_stream(stream)
+                    delta, next_question, completed = await self._read_with_queue(stream, queued)
                 except HumanInputError as exc:
                     if pending is None:
                         raise
@@ -109,6 +172,7 @@ class TalosShell:
                     stream = await self._ask_human(pending)
                     continue
                 response += delta
+                retain_steering = next_question is not None
                 if next_question is None:
                     break
                 pending = next_question
@@ -150,20 +214,62 @@ class TalosShell:
                 "The question is still open. Use /history with the conversation ID to return."
             )
         finally:
+            if queued is not None:
+                queued.sending = False
+            if self._active_run_id is not None and not retain_steering:
+                self._queue.clear_steering(self._active_run_id)
             self._active_run_id = None
+        return completed
+
+    async def _read_with_queue(
+        self,
+        stream: AsyncIterator[RuntimeEvent],
+        queued: QueuedMessage | None,
+    ) -> tuple[str, Mapping[str, object] | None, bool]:
+        read_queue = getattr(self._reader, "read_queue", None)
+        if read_queue is None:
+            return await self._read_run_stream(stream, queued)
+        with patch_stdout(raw=True):
+            reader = asyncio.create_task(
+                read_queue(
+                    f"{self._prompt_name}> ",
+                    self._queue,
+                    running=True,
+                    steer=self._send_now,
+                    cancel_run=self._cancel_active,
+                )
+            )
+            try:
+                return await self._read_run_stream(stream, queued)
+            finally:
+                reader.cancel()
+                with suppress(asyncio.CancelledError, EOFError, KeyboardInterrupt):
+                    await reader
 
     async def _read_run_stream(
         self,
         stream: AsyncIterator[RuntimeEvent],
-    ) -> tuple[str, Mapping[str, object] | None]:
+        queued: QueuedMessage | None = None,
+    ) -> tuple[str, Mapping[str, object] | None, bool]:
         response = ""
         pending = None
+        completed = False
         async for event in stream:
             if event.type in {EventType.RUN_STARTED, EventType.RUN_RESUMED}:
+                if self._conversation_id is None and None in self._queues:
+                    self._queues[event.conversation_id] = self._queues.pop(None)
                 self._active_run_id = event.run_id
                 self._conversation_id = event.conversation_id
+                if queued is not None and event.type is EventType.RUN_STARTED:
+                    self._queue.remove(queued.id)
+                    self._refresh_queue()
+                if self._stop_requested:
+                    self._agent.cancel(event.run_id)
             elif event.type is EventType.HUMAN_INPUT_REQUIRED:
                 pending = event.payload
+            elif event.type is EventType.STEERING_APPLIED:
+                self._queue.remove(str(event.payload["message_id"]))
+                self._refresh_queue()
             elif event.type is EventType.RESPONSE_DELTA:
                 delta = str(event.payload["text"])
                 response += delta
@@ -174,7 +280,43 @@ class TalosShell:
                     raise TypeError("Runtime usage payload is invalid")
                 self._input_tokens += int(usage["input_tokens"])
                 self._output_tokens += int(usage["output_tokens"])
-        return response, pending
+            elif event.type is EventType.RUN_COMPLETED:
+                completed = True
+            elif event.type is EventType.RUN_CANCELLED:
+                self._stop_requested = True
+        return response, pending, completed
+
+    def _refresh_queue(self) -> None:
+        refresh = getattr(self._reader, "refresh_queue", None)
+        if refresh is not None:
+            refresh()
+
+    def _cancel_active(self) -> None:
+        self._stop_requested = True
+        if self._active_run_id is not None:
+            self._agent.cancel(self._active_run_id)
+
+    def _send_now(self, queued: QueuedMessage) -> None:
+        run_id = self._active_run_id
+        if run_id is None or self._stop_requested or queued.steering_run is not None:
+            return
+        queued.steering_run = run_id
+        task = asyncio.create_task(self._steer(run_id, queued))
+        self._steering_tasks.add(task)
+        task.add_done_callback(self._steering_tasks.discard)
+
+    async def _steer(self, run_id: str, queued: QueuedMessage) -> None:
+        try:
+            accepted = self._agent.steer(run_id, queued.id, queued.text)
+            if inspect.isawaitable(accepted):
+                accepted = await accepted
+            if accepted:
+                return
+        except (TalosError, httpx.HTTPError):
+            self._renderer.text("Talos could not accept the steering message. It is still queued.")
+        if queued.steering_run == run_id:
+            queued.steering_run = None
+            self._refresh_queue()
 
     async def _ask_human(self, pending: Mapping[str, object]) -> AsyncIterator[RuntimeEvent]:
         question = HumanPrompt.model_validate(pending)

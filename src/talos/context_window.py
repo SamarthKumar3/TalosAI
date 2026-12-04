@@ -59,6 +59,7 @@ def fit_messages(
     history_start: int,
     summary_characters: int,
     retrieval_index: int | None = None,
+    pinned_tail: int = 1,
 ) -> tuple[list[Message], list[Message], int]:
     """Keep pinned instructions and the newest user turn, compacting oldest history."""
     selected = list(messages)
@@ -68,8 +69,8 @@ def fit_messages(
         if summary is not None:
             selected.remove(summary)
             summary = None
-        # The current user turn is last; never silently cut it or a pinned instruction.
-        if len(selected) <= history_start + 1:
+        # Never silently cut the newest user messages or a pinned instruction.
+        if len(selected) <= history_start + pinned_tail:
             if retrieval_index is not None:
                 selected.pop(retrieval_index)
                 history_start -= 1
@@ -91,7 +92,7 @@ def fit_messages(
         # If the summary itself takes too much space, reduce its bound before dropping
         # more messages. A configured minimum keeps this deterministic and bounded.
         if (
-            len(selected) == history_start + 2
+            len(selected) == history_start + pinned_tail + 1
             and token_upper_bound(selected, tools) > budget.input_tokens
         ):
             selected.remove(summary)

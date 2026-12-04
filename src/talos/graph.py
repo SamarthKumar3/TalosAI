@@ -32,6 +32,8 @@ DeltaCallback = Callable[[str], Awaitable[None]]
 ToolCallback = Callable[[str, str, str, int, str], Awaitable[None]]
 RetryCallback = Callable[[int, float, TalosError], Awaitable[None]]
 CompactionCallback = Callable[[Sequence[Message], int], Awaitable[None]]
+PendingSteering = Callable[[], tuple[Message, ...]]
+AppliedSteering = Callable[[Sequence[Message]], Awaitable[None]]
 
 
 class _GraphState(TypedDict, total=False):
@@ -61,6 +63,11 @@ class PipelineExecutor:
 
     def __init__(self, pipeline: PipelineDefinition) -> None:
         self._pipeline = pipeline
+        self._order = _sequential_order(pipeline)
+
+    @property
+    def supports_interactive_model(self) -> bool:
+        return self._order is not None and self._order.count("chat_model_stream") == 1
 
     async def execute(
         self,
@@ -81,8 +88,10 @@ class PipelineExecutor:
         human_input: bool = False,
         continuation: dict[str, Any] | None = None,
         answer: HumanAnswer | None = None,
+        pending_steering: PendingSteering | None = None,
+        applied_steering: AppliedSteering | None = None,
     ) -> GraphResult:
-        order = _sequential_order(self._pipeline)
+        order = self._order
         context = _ExecutionContext(
             config=config,
             provider=provider,
@@ -95,7 +104,9 @@ class PipelineExecutor:
             emit_retry=emit_retry,
             guardrails=guardrails,
             on_compact=on_compact,
-            human_input=human_input and order is not None and order.count("chat_model_stream") == 1,
+            pending_steering=pending_steering,
+            applied_steering=applied_steering,
+            human_input=human_input and self.supports_interactive_model,
             references=(
                 continuation["references"]
                 if continuation is not None
@@ -142,6 +153,8 @@ class _ExecutionContext:
     emit_retry: RetryCallback | None
     guardrails: GuardrailService | None
     on_compact: CompactionCallback | None
+    pending_steering: PendingSteering | None
+    applied_steering: AppliedSteering | None
     human_input: bool
     references: dict[str, str]
 
@@ -218,14 +231,31 @@ class _ExecutionNodes:
             summary_limit = min(
                 config.memory.max_summary_characters, max(128, budget.input_tokens // 16)
             )
-            request_messages, compacted, history_start = fit_messages(
-                request_messages,
-                tools,
-                budget,
-                history_start=history_start,
-                summary_characters=summary_limit,
-                retrieval_index=retrieval_index,
-            )
+            steering = context.pending_steering() if context.pending_steering else ()
+            if steering:
+                try:
+                    request_messages, compacted, history_start = fit_messages(
+                        [*request_messages, *steering],
+                        tools,
+                        budget,
+                        history_start=history_start,
+                        summary_characters=summary_limit,
+                        retrieval_index=retrieval_index,
+                        pinned_tail=len(steering),
+                    )
+                except ExecutionBudgetExceededError:
+                    steering = ()
+            if not steering:
+                request_messages, compacted, history_start = fit_messages(
+                    request_messages,
+                    tools,
+                    budget,
+                    history_start=history_start,
+                    summary_characters=summary_limit,
+                    retrieval_index=retrieval_index,
+                )
+            if steering and context.applied_steering is not None:
+                await context.applied_steering(steering)
             if compacted and self.context.on_compact is not None:
                 await self.context.on_compact(compacted, summary_limit)
             turn = await _stream_turn(request_messages, usage, self.context)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,6 +31,11 @@ class StreamingChatRequest(ChatRequest):
 
 class ResumeRunRequest(HumanAnswer):
     id: str = Field(min_length=36, max_length=36)
+
+
+class SteerRunRequest(StrictModel):
+    id: UUID
+    input: str = Field(min_length=1)
 
 
 class PendingHumanInput(HumanPrompt):

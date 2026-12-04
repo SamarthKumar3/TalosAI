@@ -30,6 +30,7 @@ class EventType(StrEnum):
     RUN_RECONCILED = "run.reconciled"
     HUMAN_INPUT_REQUIRED = "run.human_input_required"
     RUN_RESUMED = "run.resumed"
+    STEERING_APPLIED = "run.steering_applied"
 
 
 @dataclass(frozen=True, slots=True)

@@ -98,10 +98,14 @@ type ComposerProps = Readonly<{
   attachment: SelectedAttachment | null;
   cancelling: boolean;
   error: string | null;
+  editingQueued: boolean;
+  loading: boolean;
+  queueFull: boolean;
   fileRef: RefObject<HTMLInputElement | null>;
   onAttachmentOpen: () => void;
   onAttachmentRemove: () => void;
   onCancel: () => void;
+  onCancelQueuedEdit: () => void;
   onDismissError: () => void;
   onDocumentSelect: (event: ChangeEvent<HTMLInputElement>) => void;
   onPromptChange: (value: string) => void;
@@ -121,14 +125,16 @@ type ComposerProps = Readonly<{
 }>;
 
 export function Composer({
-  allowedExtensions, attachment, cancelling, contextEstimate, error, fileRef, onAttachmentOpen,
-  onAttachmentRemove, onCancel, onDismissError, onDocumentSelect, onPromptChange,
+  allowedExtensions, attachment, cancelling, contextEstimate, editingQueued, error, fileRef, loading, onAttachmentOpen,
+  onAttachmentRemove, onCancel, onCancelQueuedEdit, onDismissError, onDocumentSelect, onPromptChange, queueFull,
   onPromptKeyDown, onSubmit, prompt, promptRef, runId, speech, streaming, uploading,
   uploadStatus, why, models, selectedModel, modelChanging, onModelChange, repositoryIntel,
 }: ComposerProps) {
-  const unavailable = streaming || uploading || why.busy || modelChanging;
+  const unavailable = (uploading && !streaming) || why.busy || modelChanging;
   const inputDisabled = unavailable || why.active;
-  const attachmentsDisabled = inputDisabled || allowedExtensions.length === 0;
+  const toolsDisabled = inputDisabled || streaming || editingQueued;
+  const attachmentsDisabled = toolsDisabled || allowedExtensions.length === 0;
+  const sendLabel = editingQueued ? "Save queued message" : streaming ? "Queue message" : "Send message";
   return (
     <div className="composer-wrap">
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={onDismissError} type="button">Dismiss</button></div>}
@@ -137,22 +143,23 @@ export function Composer({
       <form className="composer" onSubmit={onSubmit} onDrop={(event) => { if (inputDisabled) event.preventDefault(); }} onDragOver={(event) => { if (inputDisabled) event.preventDefault(); }}>
         <label className="sr-only" htmlFor="talos-prompt">Message Talos</label>
         <input accept={allowedExtensions.join(",")} className="sr-only" disabled={attachmentsDisabled} onChange={onDocumentSelect} ref={fileRef} tabIndex={-1} type="file" />
+        {editingQueued && <div className="queued-edit"><span>Editing queued message</span><button type="button" onClick={onCancelQueuedEdit}>Cancel</button></div>}
         {why.active && <WhyChip action={why} />}
         {!why.active && repositoryIntel.active && <RepositoryIntelChip action={repositoryIntel} />}
         {!why.active && attachment && <AttachmentChip attachment={attachment} onOpen={onAttachmentOpen} onRemove={onAttachmentRemove} />}
         <div className="composer-input-row"><textarea disabled={inputDisabled} onPaste={(event) => { if (inputDisabled) event.preventDefault(); }} id="talos-prompt" onChange={(event) => onPromptChange(event.target.value)} onKeyDown={onPromptKeyDown} placeholder={repositoryIntel.active ? (repositoryIntel.selected ? "Ask about this repository…" : "Add a repository link to analyse") : "Message Talos..."} ref={promptRef} rows={1} value={why.active ? "" : prompt} /></div>
         <div className="composer-toolbar">
           <div className="composer-tools">
-            <WhyMenu action={why} disabled={unavailable} onRepositoryIntel={() => { why.remove(); repositoryIntel.activate(); }}
+            <WhyMenu action={why} disabled={toolsDisabled} onRepositoryIntel={() => { why.remove(); repositoryIntel.activate(); }}
               onAttach={() => fileRef.current?.click()} attachmentsDisabled={attachmentsDisabled} />
-            <ChatModelPicker catalog={models} disabled={inputDisabled || !models || !!attachment} onChange={onModelChange} value={selectedModel} />
+            <ChatModelPicker catalog={models} disabled={toolsDisabled || !models || !!attachment} onChange={onModelChange} value={selectedModel} />
           </div>
           <div className="composer-send-group">
           {contextEstimate && <ContextWindowDetails estimate={contextEstimate} />}
           <button aria-label={speech.listening ? "Stop voice input" : "Start voice input"} aria-pressed={speech.listening} className={`voice-button ${speech.listening ? "is-listening" : ""}`} disabled={!speech.supported || inputDisabled} onClick={speech.toggle} title={speech.supported ? "Browser speech recognition may send audio to your browser provider" : "Voice input is unavailable in this browser"} type="button"><MicrophoneIcon /></button>
-          {streaming
-            ? <button aria-label="Stop generation" title="Stop generation" className="send-button stop-button" disabled={!runId || cancelling} onClick={onCancel} type="button"><StopIcon /></button>
-            : <button aria-label="Send message" title="Send message" className="send-button" disabled={modelChanging || (why.active ? why.busy || !why.target : !prompt.trim() || uploading || why.busy)} type="submit"><SendIcon /></button>}
+          {streaming && <button aria-label="Stop generation" title="Stop generation" className="send-button stop-button" disabled={!runId || cancelling} onClick={onCancel} type="button"><StopIcon /></button>}
+          <button aria-label={sendLabel} title={queueFull && !editingQueued ? "Queue is full (3 messages)" : sendLabel} className="send-button"
+            disabled={loading || (why.active ? unavailable || !why.target : unavailable || !prompt.trim() || (queueFull && !editingQueued))} type="submit"><SendIcon /></button>
           </div>
         </div>
       </form>

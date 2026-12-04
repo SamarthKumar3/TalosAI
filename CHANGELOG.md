@@ -3,6 +3,12 @@
 PyPI releases and GitHub source updates are listed separately. Installing from PyPI
 does not automatically include newer changes on `main`.
 
+## 0.3.0 — 2026-12-04 (GitHub source)
+
+- Queue up to three follow-ups in the terminal or Web chat while Talos is responding.
+- Edit a queued message or choose **Send now** to add it to the current run at its next step.
+- Keep typing your next message even when the queue is full.
+
 ## 0.2.0 — 2026-12-03 (GitHub source)
 
 - Answer Talos’s questions in the terminal or Web chat. Pick a numbered option or type your own, then continue the same conversation.

@@ -24,6 +24,52 @@
 .composer-attach-option { display: flex; align-items: center; gap: 6px; }
 .composer-attach-option svg { width: 15px; height: 15px; }
 
+.queued-messages {
+  display: grid;
+  gap: 4px;
+  flex: 0 0 auto;
+  width: min(820px, calc(100% - 40px));
+  margin: 0 auto -6px;
+  padding: 0;
+  list-style: none;
+}
+
+.queued-message {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 10px;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-small);
+}
+
+.queued-label { color: var(--color-accent-strong); font-size: .8rem; font-weight: 600; }
+.queued-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; }
+.queue-button { display: grid; place-items: center; width: 30px; height: 28px; padding: 0; color: var(--color-ink-soft); background: transparent; border: 0; border-radius: var(--radius-small); }
+.queue-button:hover:not(:disabled) { background: var(--color-accent-soft); color: var(--color-accent-strong); }
+.queue-button svg { width: 15px; height: 15px; }
+.queue-steer { position: relative; }
+.queue-tooltip {
+  position: absolute;
+  z-index: 4;
+  inset: auto 0 calc(100% + 5px) auto;
+  width: max-content;
+  max-width: min(235px, calc(100vw - 56px));
+  padding: 5px 8px;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-small);
+  font-size: .8rem;
+  visibility: hidden;
+}
+.queue-steer:hover .queue-tooltip, .queue-steer:focus-within .queue-tooltip { visibility: visible; }
+.queued-edit { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--color-accent-strong); font-size: .875rem; }
+.queued-edit button { color: var(--color-ink-soft); background: transparent; border: 0; padding: 4px; }
+
 .human-input-card {
   padding: 16px;
   color: var(--color-ink);
@@ -54,9 +100,11 @@
 .human-input-footer .send-button:disabled { color: var(--color-ink-soft); background: var(--color-surface-muted); opacity: 1; }
 
 @media (max-width: 480px) { .composer .chat-model-trigger { max-width: 112px; } }
+@media (max-width: 860px) { .queued-messages { width: min(100% - 24px, 800px); } }
 @media (pointer: coarse) {
   .composer :is(.attachment-button, .voice-button, .send-button, .chat-model-trigger),
   .human-input-row, .human-input-custom, .human-input-footer .send-button { min-height: 44px; }
   .composer :is(.attachment-button, .voice-button, .send-button), .human-input-footer .send-button { min-width: 44px; }
   .human-input-custom { font-size: 16px; }
+  .queue-button { width: 44px; height: 44px; }
 }
