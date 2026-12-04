@@ -27,6 +27,7 @@ needs validation.
 | Ask questions about your documents | Search indexed files and inspect the sources used in an answer. |
 | Add a task the assistant can perform | Add tools and Markdown skills through Settings or the CLI. |
 | Answer a question or review an action mid-run | Choose a numbered answer or type your own in the terminal or Web chat, then continue from the same spot. |
+| Keep working while Talos replies | Queue up to three follow-ups, edit them, or use **Send now** to steer the current reply at its next step. |
 | Understand an unexpected reply | Use `/why`, run traces, and `talos doctor` to inspect recorded evidence and setup. |
 | Build the agent into a Python app | Use `TalosAgent` without running Docker or a browser. |
 

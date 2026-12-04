@@ -54,6 +54,10 @@ export function SettingsIcon(props: IconProps) {
   );
 }
 
+export function PencilIcon(props: IconProps) {
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}><path d="M16 4l4 4M4 20l4-.8L20 7.2a2.8 2.8 0 0 0-4-4L4.8 15.2 4 20z" /></svg>;
+}
+
 export function SendIcon(props: IconProps) {
   return (
     <Icon {...props}>

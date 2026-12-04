@@ -11,6 +11,7 @@ import { useRepositoryIntel } from "@/features/workspace/repository-intel";
 import { knowledgeContent, wait } from "@/features/workspace/workspace-utils";
 import { ConversationContent, Composer, WorkspaceTopbar, type DraftMessage } from "@/features/workspace/workspace-view";
 import { HumanInputCard } from "@/features/workspace/human-input-card";
+import { MAX_QUEUED_MESSAGES, QueuedMessageList, type QueuedMessage } from "@/features/workspace/message-queue";
 import type { HumanAnswer } from "@/lib/contracts";
 import { consumeChatStream, evaluationGateStatus, optimisticMessages, ragUploadLimits } from "@/features/workspace/workspace-run";
 import { useTheme } from "@/features/theme/use-theme";
@@ -48,6 +49,14 @@ export function ChatWorkspace() {
   const pendingInput = active?.pending_input;
   const [messages, setMessages] = useState<DraftMessage[]>([]);
   const [prompt, setPrompt] = useState("");
+  const queueStore = useRef<Record<string, QueuedMessage[]>>({});
+  const [queueView, setQueueView] = useState<Record<string, QueuedMessage[]>>({});
+  const editRef = useRef<{ id: string; draft: string } | null>(null);
+  const [editingQueued, setEditingQueued] = useState<string | null>(null);
+  const waitingForEdit = useRef<string | null>(null);
+  const runningRef = useRef(false);
+  const stopRequested = useRef(false);
+  const queuedMessages = queueView[active?.id ?? ""] ?? [];
   const [contextEstimate, setContextEstimate] = useState<ContextEstimate | null>(null);
   const [loading, setLoading] = useState(true);
   const [streaming, setStreaming] = useState(false);
@@ -282,8 +291,9 @@ export function ChatWorkspace() {
   }
 
   async function selectConversation(conversation: Conversation) {
-    if (streaming || why.busy) return;
+    if (runningRef.current || why.busy) return;
     try {
+      cancelQueuedEdit();
       why.remove();
       setError(null);
       setActive(conversation);
@@ -300,8 +310,9 @@ export function ChatWorkspace() {
   }
 
   async function handleNewConversation() {
-    if (why.busy || streaming) return;
+    if (why.busy || runningRef.current) return;
     try {
+      cancelQueuedEdit();
       await newConversation();
     } catch (error_) {
       setError(error_ instanceof Error ? error_.message : "Could not create a conversation.");
@@ -441,6 +452,15 @@ export function ChatWorkspace() {
   }
   function applyRuntimeEvent(event: RuntimeEvent, assistantId: string) {
     setRunId(event.run_id);
+    if (event.type === "run.steering_applied") {
+      const item = queueStore.current[event.conversation_id]?.find(({ id }) => id === event.payload.message_id);
+      if (item) {
+        updateQueue(event.conversation_id, (entries) => entries.filter(({ id }) => id !== item.id));
+        setMessages((current) => current.flatMap((message) => message.id === assistantId
+          ? [{ id: item.id, role: "user" as const, content: item.text, created_at: event.occurred_at, attachments: [] }, message]
+          : [message]));
+      }
+    }
     if (event.type === "tool.completed" || event.type === "tool.failed") {
       const name = event.payload.name;
       if (typeof name === "string" && name) {
@@ -488,27 +508,154 @@ export function ChatWorkspace() {
     }
   }
 
-  async function sendMessage(event?: SyntheticEvent<HTMLFormElement, SubmitEvent>) {
-    event?.preventDefault();
-    if (why.active) { await why.send(); return; }
-    if (why.busy) return;
-    const originalInput = prompt.trim();
-    let input = originalInput;
-    const repositoryMode = repositoryIntel.active;
-    const attachmentToSend = attachment;
-    if (!input || streaming || uploading || modelChanging || pendingInput) return;
+  function updateQueue(key: string, update: (entries: QueuedMessage[]) => QueuedMessage[]) {
+    queueStore.current = { ...queueStore.current, [key]: update(queueStore.current[key] ?? []) };
+    setQueueView(queueStore.current);
+  }
 
+  function editQueuedMessage(message: QueuedMessage) {
+    const current = queueStore.current[active?.id ?? ""]?.find((item) => item.id === message.id);
+    if (!current || current.sending || current.steeringRun || editRef.current || pendingInput || why.active || why.busy) return;
+    editRef.current = { id: message.id, draft: prompt };
+    setEditingQueued(message.id);
+    setPrompt(current.text);
+    promptRef.current?.focus();
+  }
+
+  function cancelQueuedEdit() {
+    if (!editRef.current) return;
+    setPrompt(editRef.current.draft);
+    editRef.current = null;
+    setEditingQueued(null);
+    promptRef.current?.focus();
+  }
+
+  function cancelEditingAndContinue() {
+    cancelQueuedEdit();
+    if (active && !runningRef.current && waitingForEdit.current === active.id) void runQueuedMessages(active);
+  }
+
+  function beginRun() {
+    if (runningRef.current) return false;
+    runningRef.current = true;
+    stopRequested.current = false;
     speech.cancel();
     setError(null);
-    setPrompt("");
     setStreaming(true);
     setCancelling(false);
-    let conversation = active;
+    return true;
+  }
+
+  function endRun() {
+    runningRef.current = false;
+    setStreaming(false);
+    setCancelling(false);
+    setRunId(null);
+    promptRef.current?.focus();
+  }
+
+  async function sendMessage(event?: SyntheticEvent<HTMLFormElement, SubmitEvent>) {
+    event?.preventDefault();
+    if (loading) return;
+    if (why.active) { await why.send(); return; }
+    const input = prompt.trim();
+    if (!input || why.busy || modelChanging || pendingInput || (uploading && !runningRef.current)) return;
+    const key = active?.id ?? "";
+    const editing = editRef.current;
+    const entries = queueStore.current[key] ?? [];
+    if (editing) {
+      updateQueue(key, (queue) => queue.map((item) => item.id === editing.id && item.text !== input
+        ? { ...item, id: crypto.randomUUID(), text: input } : item));
+      cancelQueuedEdit();
+      if (!runningRef.current && active) await runQueuedMessages(active);
+      return;
+    }
+    if (entries.length >= MAX_QUEUED_MESSAGES) return;
+    if (runningRef.current || entries.length) {
+      updateQueue(key, (queue) => [...queue, { id: crypto.randomUUID(), text: input, repositoryMode: repositoryIntel.active }]);
+      setPrompt("");
+      if (!runningRef.current && active) await runQueuedMessages(active);
+      return;
+    }
+    if (!beginRun()) return;
+    setPrompt("");
+    try {
+      const current = await runChat(input, active, repositoryIntel.active, attachment);
+      if (current) await drainQueue(current);
+    } finally {
+      endRun();
+    }
+  }
+
+  async function runQueuedMessages(conversation: Conversation, preferred?: string) {
+    if (!beginRun()) return;
+    try { await drainQueue(conversation, preferred); }
+    finally { endRun(); }
+  }
+
+  async function drainQueue(conversation: Conversation, preferred?: string) {
+    let current: Conversation | null = conversation;
+    waitingForEdit.current = null;
+    while (current && !current.pending_input && !stopRequested.current) {
+      const entries = queueStore.current[current.id] ?? [];
+      const next: QueuedMessage | undefined = preferred ? entries.find((item) => item.id === preferred) : entries[0];
+      preferred = undefined;
+      if (!next) return;
+      if (editRef.current?.id === next.id) {
+        waitingForEdit.current = current.id;
+        return;
+      }
+      current = await runChat(next.text, current, next.repositoryMode, null, next.id);
+    }
+  }
+
+  function releaseSteering(conversationId: string, targetRun: string) {
+    updateQueue(conversationId, (queue) => queue.map((item) => item.steeringRun === targetRun
+      ? { ...item, steeringRun: undefined } : item));
+  }
+
+  async function steerQueuedMessage(message: QueuedMessage) {
+    if (!active || pendingInput || why.active || why.busy) return;
+    const current = queueStore.current[active.id]?.find((item) => item.id === message.id);
+    if (!current || current.sending || current.steeringRun || editRef.current?.id === current.id) return;
+    if (!runningRef.current) { await runQueuedMessages(active, current.id); return; }
+    if (!runId || cancelling) return;
+    updateQueue(active.id, (queue) => queue.map((item) => item.id === current.id ? { ...item, steeringRun: runId } : item));
+    try {
+      const result = await apiJson<{ accepted: boolean }>(`runs/${runId}/steer`, {
+        method: "POST", body: JSON.stringify({ id: current.id, input: current.text }),
+      });
+      if (!result.accepted) {
+        updateQueue(active.id, (queue) => queue.map((item) => item.id === current.id && item.steeringRun === runId
+          ? { ...item, steeringRun: undefined } : item));
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The message is still queued.");
+    }
+  }
+
+  async function runChat(
+    originalInput: string, initialConversation: Conversation | null, repositoryMode: boolean,
+    attachmentToSend: SelectedAttachment | null, queuedId?: string,
+  ): Promise<Conversation | null> {
+    let input = originalInput;
+    let conversation = initialConversation;
     let attachmentSourceId = attachmentToSend?.sourceId ?? null;
     let optimisticUserId: string | null = null;
     let assistantId: string | null = null;
+    let roundRunId: string | null = null;
+    let paused = false;
     try {
-      conversation ??= await newConversation();
+      if (!conversation) {
+        conversation = await newConversation();
+        const unsaved = queueStore.current[""] ?? [];
+        if (unsaved.length) {
+          updateQueue(conversation.id, () => unsaved);
+          updateQueue("", () => []);
+        }
+      }
+      const conversationId = conversation.id;
+      if (queuedId) updateQueue(conversationId, (queue) => queue.map((item) => item.id === queuedId ? { ...item, sending: true } : item));
       if (repositoryMode) input = await repositoryIntel.prepare(input, conversation.id);
       if (attachmentToSend && !attachmentToSend.indexed) {
         attachmentSourceId = await indexAttachment(attachmentToSend.file, conversation.id);
@@ -526,24 +673,31 @@ export function ChatWorkspace() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
+          "Idempotency-Key": queuedId ?? crypto.randomUUID(),
         },
         body: JSON.stringify({ input, conversation_id: conversation.id, attachments: messageAttachments, repository_mode: repositoryMode, human_input: true }),
       });
       const stream = await consumeChatStream(
         response,
-        (runtimeEvent) => applyRuntimeEvent(runtimeEvent, optimistic.assistantId),
+        (runtimeEvent) => {
+          if (runtimeEvent.type === "run.started") {
+            roundRunId = runtimeEvent.run_id;
+            if (queuedId) updateQueue(conversationId, (queue) => queue.filter((item) => item.id !== queuedId));
+          }
+          applyRuntimeEvent(runtimeEvent, optimistic.assistantId);
+        },
       );
       if (stream.pending) {
+        paused = true;
         const pending = stream.pending;
         setActive((current) => current ? { ...current, pending_input: pending } : current);
         setMessages((current) => current
           .filter((item) => item.id !== assistantId)
           .map((item) => item.id === optimisticUserId ? { ...item, pending: false } : item));
         if (attachmentToSend) setAttachment(null);
-        return;
+        return null;
       }
-      if (!stream.completed) {
+      if (!stream.completed || stream.failure) {
         throw new Error(stream.failure ?? "The response stream ended before Talos completed the message.");
       }
       await refreshConversations();
@@ -551,10 +705,11 @@ export function ChatWorkspace() {
       setActive(current);
       setMessages(current.messages);
       if (attachmentToSend) setAttachment(null);
+      return current;
     } catch (error_) {
       const message = error_ instanceof Error ? error_.message : "The request could not be completed.";
       setError(message);
-      setPrompt(originalInput);
+      if (!queuedId && !editRef.current) setPrompt((draft) => draft || originalInput);
       setMessages((current) =>
         current
           .filter((item) => item.id !== assistantId)
@@ -564,20 +719,20 @@ export function ChatWorkspace() {
               : item,
           ),
       );
+      return null;
     } finally {
-      setStreaming(false);
-      setCancelling(false);
+      if (!paused && conversation && roundRunId) releaseSteering(conversation.id, roundRunId);
+      if (queuedId && conversation && !roundRunId) {
+        updateQueue(conversation.id, (queue) => queue.map((item) => item.id === queuedId ? { ...item, sending: false } : item));
+      }
       setRunId(null);
-      promptRef.current?.focus();
     }
   }
 
   async function resumeHumanInput(answer: HumanAnswer) {
-    if (!active || !pendingInput || streaming) return;
+    if (!active || !pendingInput || !beginRun()) return;
     const conversationId = active.id;
     const assistantId = `streaming-assistant-${crypto.randomUUID()}`;
-    setError(null);
-    setStreaming(true);
     setMessages((current) => [...current, {
       id: assistantId, role: "assistant", content: "", created_at: new Date().toISOString(),
       attachments: [], pending: true,
@@ -590,12 +745,18 @@ export function ChatWorkspace() {
       });
       if (response.status === 409) {
         const current = await apiJson<Conversation>(`conversations/${conversationId}`);
+        if (!current.pending_input) releaseSteering(conversationId, pendingInput.run_id);
         setActive(current);
         setMessages(current.messages);
         setError("This question is already answered or unavailable.");
         return;
       }
-      const stream = await consumeChatStream(response, (event) => applyRuntimeEvent(event, assistantId));
+      const stream = await consumeChatStream(response, (event) => {
+        if (event.type === "run.resumed") {
+          setActive((current) => current ? { ...current, pending_input: null } : current);
+        }
+        applyRuntimeEvent(event, assistantId);
+      });
       if (stream.pending) {
         const pending = stream.pending;
         setActive((current) => current ? { ...current, pending_input: pending } : current);
@@ -603,31 +764,39 @@ export function ChatWorkspace() {
         return;
       }
       const current = await apiJson<Conversation>(`conversations/${conversationId}`);
+      releaseSteering(conversationId, pendingInput.run_id);
       setActive(current);
       setMessages(current.messages);
       if (!stream.completed) setError(stream.failure ?? "The response ended before Talos finished.");
       await refreshConversations();
+      if (stream.completed && !stream.failure) await drainQueue(current);
     } catch (reason) {
       setMessages((current) => current.filter((item) => item.id !== assistantId));
       setError(reason instanceof Error ? reason.message : "The answer could not be sent.");
     } finally {
-      setStreaming(false);
-      setRunId(null);
+      endRun();
     }
   }
 
   async function cancelRun() {
     if (!runId || cancelling) return;
+    stopRequested.current = true;
     setCancelling(true);
     try {
       await apiJson(`runs/${runId}/cancel`, { method: "POST" });
     } catch (error_) {
       setError(error_ instanceof Error ? error_.message : "Cancellation failed.");
       setCancelling(false);
+      stopRequested.current = false;
     }
   }
 
   function handlePromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Escape" && editRef.current) {
+      event.preventDefault();
+      cancelEditingAndContinue();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void sendMessage();
@@ -776,9 +945,12 @@ export function ChatWorkspace() {
           <ConversationContent whyReports={why.reports} agent={agent} endRef={endRef} loading={loading} messages={messages} onAttachmentOpen={(sourceId) => void openMessageAttachment(sourceId)} onSuggestion={setPrompt} streaming={streaming} usage={usage} />
         </section>
 
+        <QueuedMessageList messages={queuedMessages} editing={editingQueued ?? undefined}
+          locked={!!pendingInput || why.active || why.busy || modelChanging} canSteer={!streaming || (!!runId && !cancelling)}
+          onEdit={editQueuedMessage} onSteer={(message) => void steerQueuedMessage(message)} />
         {pendingInput
           ? <HumanInputCard key={pendingInput.id} pending={pendingInput} busy={streaming} error={error} onAnswer={(answer) => void resumeHumanInput(answer)} />
-          : <Composer repositoryIntel={repositoryIntel} models={models} selectedModel={active?.model_profile_id || selectedModel || models?.default_model_id || ""} modelChanging={modelChanging} onModelChange={(id) => void changeModel(id)} why={why} allowedExtensions={allowedExtensions} attachment={attachment} cancelling={cancelling} contextEstimate={contextEstimate} error={error} fileRef={fileRef} onAttachmentOpen={() => attachment && setPreviewAttachment(attachment)} onAttachmentRemove={() => setAttachment(null)} onCancel={() => void cancelRun()} onDismissError={() => setError(null)} onDocumentSelect={(event) => void selectDocument(event)} onPromptChange={(value) => { if (!whyInputLocked.current) setPrompt(value); }} onPromptKeyDown={handlePromptKeyDown} onSubmit={(event) => void sendMessage(event)} prompt={prompt} promptRef={promptRef} runId={runId} speech={speech} streaming={streaming} uploading={uploading} uploadStatus={uploadStatus} />}
+          : <Composer repositoryIntel={repositoryIntel} models={models} selectedModel={active?.model_profile_id || selectedModel || models?.default_model_id || ""} modelChanging={modelChanging} onModelChange={(id) => void changeModel(id)} why={why} allowedExtensions={allowedExtensions} attachment={attachment} cancelling={cancelling} contextEstimate={contextEstimate} editingQueued={!!editingQueued} loading={loading} queueFull={queuedMessages.length >= MAX_QUEUED_MESSAGES} error={error} fileRef={fileRef} onAttachmentOpen={() => attachment && setPreviewAttachment(attachment)} onAttachmentRemove={() => setAttachment(null)} onCancel={() => void cancelRun()} onCancelQueuedEdit={cancelEditingAndContinue} onDismissError={() => setError(null)} onDocumentSelect={(event) => void selectDocument(event)} onPromptChange={(value) => { if (!whyInputLocked.current) setPrompt(value); }} onPromptKeyDown={handlePromptKeyDown} onSubmit={(event) => void sendMessage(event)} prompt={prompt} promptRef={promptRef} runId={runId} speech={speech} streaming={streaming} uploading={uploading} uploadStatus={uploadStatus} />}
       </main>
 
       <main

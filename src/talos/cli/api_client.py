@@ -138,13 +138,14 @@ class ApiTalosAgent:
         *,
         conversation_id: str | None = None,
         human_input: bool = False,
+        idempotency_key: str | None = None,
     ) -> AsyncIterator[RuntimeEvent]:
         body: dict[str, object] = {
             "input": prompt,
             "conversation_id": conversation_id,
             "human_input": human_input,
         }
-        async for event in self._stream("chat/stream", body):
+        async for event in self._stream("chat/stream", body, idempotency_key=idempotency_key):
             yield event
 
     async def pending_input(self, conversation_id: str) -> dict[str, object] | None:
@@ -168,16 +169,36 @@ class ApiTalosAgent:
         ):
             yield event
 
+    async def steer(self, run_id: str, message_id: str, text: str) -> bool:
+        async with self._client_context() as client:
+            response = await client.post(
+                f"{self._api_base}/api/v1/runs/{run_id}/steer",
+                headers=self._headers,
+                json={"id": message_id, "input": text},
+            )
+            response.raise_for_status()
+            return bool(response.json()["accepted"])
+
     async def _stream(
         self,
         path: str,
         body: dict[str, object],
+        *,
+        idempotency_key: str | None = None,
     ) -> AsyncIterator[RuntimeEvent]:
+        headers = (
+            self._headers
+            if idempotency_key is None
+            else {
+                **self._headers,
+                "Idempotency-Key": idempotency_key,
+            }
+        )
         async with self._client_context() as client:
             async with client.stream(
                 "POST",
                 f"{self._api_base}/api/v1/{path}",
-                headers=self._headers,
+                headers=headers,
                 json=body,
             ) as response:
                 if response.status_code in {400, 409}:

@@ -42,6 +42,7 @@ from talos.api.contracts import (
     RepositorySearchRequest,
     ResumeRunRequest,
     RuntimeFeatureSettingsUpdate,
+    SteerRunRequest,
     StreamingChatRequest,
     ToolApprovalDecisionRequest,
     ToolInvokeRequest,
@@ -527,6 +528,12 @@ def _register_core_routes(
             run_id, body.id, HumanAnswer(option=body.option, custom=body.custom)
         )
         return await _stream_response(event_stream)
+
+    @app.post("/api/v1/runs/{run_id}/steer", dependencies=[Depends(authorize)])
+    async def steer_run(run_id: str, body: SteerRunRequest) -> dict[str, bool]:
+        await ensure_guardrails_loaded()
+        _validate_input(body.input, settings.max_input_characters)
+        return {"accepted": agent.steer(run_id, str(body.id), body.input)}
 
     @app.post("/api/v1/runs/{run_id}/cancel", dependencies=[Depends(authorize)])
     async def cancel_run(run_id: str) -> dict[str, object]:

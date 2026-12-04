@@ -40,6 +40,7 @@ from talos.providers.factory import provider_from_config
 from talos.repository import RepositorySettings
 from talos.repository_index import RepositoryHit, RepositoryIndexService, RepositoryStore
 from talos.skills import Skill, validate_skills
+from talos.steering import MAX_QUEUED_MESSAGES, SteeringInputError
 from talos.telemetry import OpenTelemetryRecorder
 from talos.tools.runtime import Approval, ToolRegistry
 from talos.why import WhyHistory, WhyReport, WhyReportService, safe_evidence
@@ -98,7 +99,7 @@ class TalosAgent:
             if repository_store is not None
             else None
         )
-        self._cancellations: dict[str, asyncio.Event] = {}
+        self._executions: dict[str, _AgentExecution] = {}
         self._observability = ObservabilityService(self._event_store, config.observability)
         self._telemetry = OpenTelemetryRecorder(config.observability)
 
@@ -717,6 +718,8 @@ class TalosAgent:
         execution.checkpoint = checkpoint
         execution.answer = answer
         execution.sequence = checkpoint["sequence"]
+        execution.steering.update(checkpoint.get("steering", {}))
+        execution.applied_steering.update(checkpoint.get("applied_steering", ()))
         if not await self._event_store.claim_human_input(run_id, interaction_id):
             raise HumanInputConflict("This question has already been answered or is unavailable")
         async for event in self._stream_execution(execution):
@@ -777,7 +780,7 @@ class TalosAgent:
         )
 
     async def _stream_execution(self, execution: _AgentExecution) -> AsyncIterator[RuntimeEvent]:
-        self._cancellations[execution.run_id] = execution.cancelled
+        self._executions[execution.run_id] = execution
         task = asyncio.create_task(execution.execute())
         try:
             while True:
@@ -824,10 +827,24 @@ class TalosAgent:
         return config, provider
 
     def cancel(self, run_id: str) -> bool:
-        cancellation = self._cancellations.get(run_id)
-        if cancellation is None:
+        execution = self._executions.get(run_id)
+        if execution is None:
             return False
-        cancellation.set()
+        execution.cancelled.set()
+        return True
+
+    def steer(self, run_id: str, message_id: str, text: str) -> bool:
+        """Offer a follow-up for the next model call, keeping the current call running."""
+        execution = self._executions.get(run_id)
+        if execution is None or not execution.accepting_steering or execution.cancelled.is_set():
+            return False
+        if message_id in execution.steering or message_id in execution.applied_steering:
+            return True
+        if len(execution.steering) >= MAX_QUEUED_MESSAGES:
+            return False
+        if not text.strip() or self._guardrails.inspect(text, stage="input").blocked:
+            raise SteeringInputError("Talos could not accept this steering message")
+        execution.steering[message_id] = text
         return True
 
 
@@ -922,6 +939,10 @@ class _AgentExecution:
         self.run_id = run_id
         self.correlation_id = correlation_id
         self.cancelled = cancelled
+        self.pipeline = PipelineExecutor(config.pipeline)
+        self.accepting_steering = self.pipeline.supports_interactive_model
+        self.steering: dict[str, str] = {}
+        self.applied_steering: set[str] = set()
         self.knowledge = knowledge
         self.memory = memory
         self.repository = repository
@@ -1024,11 +1045,12 @@ class _AgentExecution:
                 {"code": "internal_error", "message": "The agent run failed"},
             )
         finally:
-            if self.agent._cancellations.get(self.run_id) is self.cancelled:
-                self.agent._cancellations.pop(self.run_id, None)
+            if self.agent._executions.get(self.run_id) is self:
+                self.agent._executions.pop(self.run_id, None)
             await self.queue.put(_QUEUE_END)
 
     async def _pause(self, pause: GraphPause) -> None:
+        self.accepting_steering = False
         prompt = pause.prompt.model_dump(exclude_none=True)
         checkpoint = {
             "run_id": self.run_id,
@@ -1048,6 +1070,8 @@ class _AgentExecution:
             ).isoformat(),
             "prompt": prompt,
             "continuation": pause.continuation,
+            "steering": self.steering,
+            "applied_steering": sorted(self.applied_steering),
         }
         await self.emit(EventType.HUMAN_INPUT_REQUIRED, prompt, checkpoint=checkpoint)
 
@@ -1349,7 +1373,7 @@ class _AgentExecution:
         *,
         continuation: dict[str, Any] | None = None,
     ) -> GraphResult:
-        return await PipelineExecutor(self.config.pipeline).execute(
+        result = await self.pipeline.execute(
             config=self.config,
             provider=self.provider,
             messages=messages,
@@ -1366,7 +1390,25 @@ class _AgentExecution:
             human_input=self.human_input,
             continuation=continuation,
             answer=self.answer,
+            pending_steering=self._pending_steering,
+            applied_steering=self._apply_steering,
         )
+        self.accepting_steering = False
+        return result
+
+    def _pending_steering(self) -> tuple[Message, ...]:
+        return tuple(
+            Message(MessageRole.USER, text, id=message_id, run_id=self.run_id)
+            for message_id, text in self.steering.items()
+            if not self.agent._guardrails.inspect(text, stage="input").blocked
+        )
+
+    async def _apply_steering(self, messages: Sequence[Message]) -> None:
+        for message in messages:
+            await self.agent._store.append(self.conversation.id, message)
+            self.steering.pop(message.id)
+            self.applied_steering.add(message.id)
+            await self.emit(EventType.STEERING_APPLIED, {"message_id": message.id})
 
     async def _emit_delta(self, text: str) -> None:
         await self.emit(EventType.RESPONSE_DELTA, {"text": text})

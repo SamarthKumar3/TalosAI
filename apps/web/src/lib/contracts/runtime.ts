@@ -27,7 +27,7 @@ export type RuntimeEvent = {
     | "run.completed" | "run.cancelled" | "run.failed" | "tool.completed"
     | "tool.failed" | "guardrail.blocked" | "retrieval.completed" | "model.retrying"
     | "memory.summary_created" | "memory.compacting" | "run.reconciled" | "span.completed"
-    | "run.human_input_required" | "run.resumed";
+    | "run.human_input_required" | "run.resumed" | "run.steering_applied";
   run_id: string;
   conversation_id: string;
   sequence: number;
